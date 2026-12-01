@@ -1,0 +1,7 @@
+name = "iwara-worker-dual"
+main = "worker.js"
+compatibility_date = "2026-11-06"
+
+# 示例：如果要用一个 Worker 绑定两个代理域名，取消注释并替换为自己的域名。
+# [vars]
+# SITE_HOST_MAP = "tv-proxy.example.com=www.iwara.tv,ai-proxy.example.com=www.iwara.ai"

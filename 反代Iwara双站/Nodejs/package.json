@@ -1,0 +1,14 @@
+{
+  "name": "iwara-reverse-proxy",
+  "version": "1.0.1",
+  "private": true,
+  "description": "Zero-dependency Node.js reverse proxy for iwara.tv (homepage / video / search / images / login / forum)",
+  "main": "proxy.js",
+  "scripts": {
+    "start": "node proxy.js",
+    "test": "node test.js"
+  },
+  "engines": {
+    "node": ">=16"
+  }
+}

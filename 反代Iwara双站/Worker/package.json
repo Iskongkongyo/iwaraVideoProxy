@@ -1,0 +1,12 @@
+{
+  "name": "iwara-worker-dual",
+  "version": "1.5.3",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

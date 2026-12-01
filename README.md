@@ -103,8 +103,8 @@
 | `Worker部署/` | **Cloudflare Worker 统一版**：可选开启全站实时会话数，无需维护两份 Worker 代码 |
 | `完全私有部署/Nodejs环境/` | **Node.js 私有部署**：`server.mjs` 适配运行时，`worker.mjs` 包含业务逻辑与前端，附有配置示例和部署说明 |
 | `完全私有部署/Python环境/` | **Python 私有部署**：`server.py` 启动服务，`worker.py` 实现业务逻辑，`index.html` 提供完整前端，附有配置示例、部署说明与本地测试 |
-| `反代Iwara双站/Nodejs版.zip` | **双站整站反代 · Node.js**：包含 `proxy.js`、`package.json`、`test.js` 与独立 README；零 npm 依赖，默认使用系统 `curl` 回源 |
-| `反代Iwara双站/Worker版.zip` | **双站整站反代 · Worker**：解压后为 `Iwara-Worker-Dual/`，包含 `worker.js`、`wrangler.toml`、测试与独立 README；支持双域名入口映射 |
+| `反代Iwara双站/Nodejs/` | **双站整站反代 · Node.js**：包含 `proxy.js`、`package.json`、`test.js` 与独立 README；零 npm 依赖，默认使用系统 `curl` 回源 |
+| `反代Iwara双站/Worker/` | **双站整站反代 · Worker**：包含 `worker.js`、`wrangler.toml`、测试与独立 README；支持双域名入口映射 |
 | `浏览器脚本/` | **浏览器用户脚本**：提供 Iwara 视频反代加速脚本 |
 
 ---
@@ -497,13 +497,13 @@ FORCE_PLAYBACK_MODE=
 
 ### 🪞 D. 双站整站反代（Node.js / Worker）
 
-`反代Iwara双站/` 提供两个独立压缩包。先按所选方式解压，再使用包内脚本部署；各包均附有详细 README。整站反代保留原站首页、登录、视频浏览 / 搜索 / 播放、图片与论坛交互，发帖、评论等操作按原站账号权限执行。
+`反代Iwara双站/` 提供 Node.js 和 Worker 源码，[最新 Release](https://github.com/Iskongkongyo/iwaraVideoProxy/releases/latest) 提供对应的独立部署包。各包均附有详细 README。整站反代保留原站首页、登录、视频浏览 / 搜索 / 播放、图片与论坛交互，发帖、评论等操作按原站账号权限执行。
 
 两个实现都会重写页面、脚本、API 响应中的上游地址，将 API / 图片 / 视频等子域请求转为 `/p/<host>/...`，并处理 Cookie、重定向、`Origin` / `Referer` 与 `X-Site`，使 AI 站也能使用共享的 `.iwara.tv` 后端。
 
 #### 📦 Node.js：两个实例分别提供主站与 AI 站
 
-1. 解压 [`Nodejs版.zip`](./反代Iwara双站/Nodejs版.zip)，进入包含 `proxy.js` 与 `package.json` 的目录。
+1. 解压 [`iwara-node.zip`](https://github.com/Iskongkongyo/iwaraVideoProxy/releases/latest/download/iwara-node.zip)，进入 `iwara-node/`。
 2. 准备 **Node.js 16 或更高版本**与系统 **`curl`** 命令；脚本无 npm 依赖，配置通过进程环境变量传入。
 3. 启动主站实例：
 
@@ -541,7 +541,7 @@ PORT=8889 SITE_DOMAIN=iwara.ai node proxy.js
 
 #### ☁️ Worker：一个 Worker 绑定两个代理域名
 
-1. 解压 [`Worker版.zip`](./反代Iwara双站/Worker版.zip)，进入 `Iwara-Worker-Dual/`。
+1. 解压 [`iwara-worker.zip`](https://github.com/Iskongkongyo/iwaraVideoProxy/releases/latest/download/iwara-worker.zip)，进入 `iwara-worker/`。
 2. 创建 Cloudflare Worker，将包内 `worker.js` 的完整内容粘贴到在线编辑器并部署。
 3. 将两个代理域名或路由绑定到该 Worker，例如 `tv-proxy.example.com` 与 `ai-proxy.example.com`。
 4. 添加以下环境变量，并将示例域名替换为自己的代理域名：
@@ -552,7 +552,7 @@ PORT=8889 SITE_DOMAIN=iwara.ai node proxy.js
 
 访问两个域名的根路径即可分别打开主站与 AI 站。Worker 根据入口 hostname 选择上游；同一个 hostname 的根路径对应一个默认站点，两个站点需要两个入口 hostname。
 
-也可在 `Iwara-Worker-Dual/` 中修改 `wrangler.toml` 的 `name`，取消示例 `[vars]` 配置的注释并填写自己的 `SITE_HOST_MAP`，随后使用 Wrangler 部署：
+也可在 `iwara-worker/` 中修改 `wrangler.toml` 的 `name`，取消示例 `[vars]` 配置的注释并填写自己的 `SITE_HOST_MAP`，随后使用 Wrangler 部署：
 
 ```bash
 npx wrangler login

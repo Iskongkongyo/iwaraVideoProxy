@@ -242,7 +242,7 @@ npx wrangler tail --format pretty
 
 ### 📊 Worker 请求额度保护
 
-Worker 可以使用 [Cloudflare GraphQL Analytics](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/) 查询当天请求量。根据 [Cloudflare Workers 官方限制](https://developers.cloudflare.com/workers/platform/limits/)，免费计划默认按每天 `100000` 次计算；剩余额度小于等于阈值时，**新打开的页面**会把视频播放地址切换为直连，视频信息与下载仍经过 Worker。
+Worker 可以用 Cloudflare GraphQL Analytics 估算当前脚本的当日请求量。达到剩余请求阈值时，新页面的播放和下载会直接访问视频源。已有页面访问 `/view` 时，如果所在数据中心已缓存直连决定，Worker 返回 `302`。该重定向仍计入 Worker 的入站请求。免费计划的每日额度按账户计算。[Worker 用量查询](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/) · [Workers 额度](https://developers.cloudflare.com/workers/platform/limits/) · [Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/)
 
 | 变量 | 用途 | 默认值 |
 | :-- | :-- | :-- |
@@ -250,12 +250,12 @@ Worker 可以使用 [Cloudflare GraphQL Analytics](https://developers.cloudflare
 | `CF_ANALYTICS_API_TOKEN` | 具有 Analytics 读取权限的 API Token，必须使用 Secret | 空 |
 | `CF_WORKER_SCRIPT_NAME` | 当前 Worker 脚本名称 | 空 |
 | `WORKERS_DAILY_REQUEST_LIMIT` | 每日请求额度 | `100000` |
-| `DIRECT_MODE_REMAINING_REQUESTS_THRESHOLD` | 进入直连模式的剩余请求数阈值 | `100` |
-| `PLAYBACK_MODE_CACHE_TTL_SECONDS` | 请求量判断缓存时间 | `300` |
+| `DIRECT_MODE_REMAINING_REQUESTS_THRESHOLD` | 进入直连模式的剩余请求数阈值 | `10000` |
+| `PLAYBACK_MODE_CACHE_TTL_SECONDS` | 代理模式的判断缓存时间，直连决定保留到 UTC 当日结束 | `90` |
 | `FORCE_PLAYBACK_MODE` | 手动指定 `proxy` 或 `direct`；留空时自动判断 | 空 |
 | `NEW_SITE_URL` | 进入直连模式时提供的备用站点 | 空 |
 
-未配置 Analytics 三项必要参数时会保持代理模式。可访问 `/playback-mode-debug` 查看判断结果；只有启用 Basic Auth 后，`?refresh=1` 才会绕过缓存重新查询，避免公开接口被滥用。
+未配置 Analytics 三项参数时使用代理模式，`FORCE_PLAYBACK_MODE` 优先。可访问 `/playback-mode-debug` 查看判断结果。启用 Basic Auth 后可用 `?refresh=1` 手动刷新判断。
 
 ### 📢 远程通知
 
@@ -341,7 +341,7 @@ const DEFAULT_NEW_SITE_URL = ''; // 设置直连模式提示的备用站点
 
 **方式二：使用 Worker 环境变量（更推荐）**
 
-在 Worker 面板中添加：
+在 Worker 面板中添加以下变量，其中 `IWARA_AUTHORIZATION` 使用 Secret。
 
 ```text
 BASIC_AUTH_USER
@@ -605,19 +605,11 @@ Token 会保存在浏览器本地 `localStorage` 中；系统会自动检测是�
 
 启用后端自动登录时同样属于共享账号能力。建议使用专用 Iwara 账号并开启站点 Basic Auth；Worker 通过 Cloudflare Secret 保存登录凭据，私有部署使用本地 `.env` 或系统环境变量，勿提交到仓库。账号配置错误会提示管理员处理；Iwara 限流、上游风控或暂时网络异常会进入冷却并按需重试，公开内容仍会尝试以无 Token 模式访问。
 
-### 📋 剪切板自动识别
+### 📋 剪贴板链接识别
 
-在用户授予网站**读取剪切板内容**权限后，页面会在以下场景尝试识别剪切板中是否存在 Iwara 视频链接：
+Worker 播放页的输入框旁有「粘贴」按钮。点击后会读取 Iwara 链接，填入视频 ID 并选好 TV 或 AI 站。Firefox 可能会先显示浏览器自己的「粘贴」确认。如果浏览器没有提供读取权限，可以在输入框长按粘贴，或用 Ctrl+V / ⌘V。
 
-1. 页面初次加载时。
-2. 从其他页面切回项目页面时（需要用户点击页面任意位置）。
-3. 从其他应用程序切回项目页面时。
-
-识别到有效的 Iwara 视频链接后，页面会给予提示。
-
-> [!NOTE]
-> - 处于视频播放界面时，剪切板读取功能会被抑制。
-> - 如果剪切板中的 Iwara 视频链接对应的视频 ID 与当前输入框内的视频 ID 一致，则会直接跳过弹窗提示。
+浏览器确认已授予剪贴板读取权限时，页面打开或回到前台会自动检查一次。识别到新链接后会询问是否播放。播放中、输入框正在编辑或已有弹窗时暂停自动检查。
 
 ---
 

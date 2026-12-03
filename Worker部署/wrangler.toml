@@ -20,22 +20,22 @@ invocation_logs = true
 
 # 配置环境变量
 [vars]
-# 补充变量值并取消对应行的注释；敏感值更建议使用 `wrangler secret put`。
+# 补充非敏感变量值并取消对应行的注释。
 # BASIC_AUTH_USER = "" # 访问用户名
 # BASIC_AUTH_PASS = "" # 访问密码
-# IWARA_AUTHORIZATION = "" # 后端默认 Token
 # NOTICE_API_URL = "" # 可选通知JSON接口
 # NOTICE_API_CACHE_TTL_SECONDS = "300"
 # FORCE_PLAYBACK_MODE = "proxy" # 可选：proxy或direct；留空时可按请求量自动判断
 # CF_ACCOUNT_TAG = "" # Cloudflare账户ID
 # CF_WORKER_SCRIPT_NAME = "iwara-proxy" # Worker脚本名称
 # WORKERS_DAILY_REQUEST_LIMIT = "100000"
-# DIRECT_MODE_REMAINING_REQUESTS_THRESHOLD = "100"
-# PLAYBACK_MODE_CACHE_TTL_SECONDS = "300"
+# DIRECT_MODE_REMAINING_REQUESTS_THRESHOLD = "10000"
+# PLAYBACK_MODE_CACHE_TTL_SECONDS = "90" # 代理模式下的请求量判断缓存
 # NEW_SITE_URL = "" # 进入直连模式时展示的备用站点
 
-# Iwara自动登录凭据不要写入本文件，请使用以下命令保存为Cloudflare Secret：
+# Iwara Token 和自动登录凭据使用 Cloudflare Secret
+# wrangler secret put IWARA_AUTHORIZATION
 # wrangler secret put IWARA_USERNAME
 # wrangler secret put IWARA_PASSWORD
-# 查询Worker请求量的API Token也应保存为Secret：
+# 查询 Worker 请求量的 API Token 也使用 Cloudflare Secret
 # wrangler secret put CF_ANALYTICS_API_TOKEN

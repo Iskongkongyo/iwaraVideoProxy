@@ -10,8 +10,8 @@ const DEFAULT_NOTICE_API_URL = ''; // 设置通知接口URL
 const DEFAULT_NEW_SITE_URL = ''; // 设置请求数接近免费计划上限时引导访问的新网站
 const BACKEND_TOKEN_STATUS_RETRY_AFTER_SECONDS = 86400; // 前端请求检测后端Token有效期间隔(单位秒，默认1天，后端未设置token生效)
 const WORKERS_FREE_DAILY_REQUEST_LIMIT = 100000; // Cloudflare Workers Free 每日请求数限制
-const DIRECT_MODE_REMAINING_REQUESTS_THRESHOLD = 100; // 当日剩余请求数低于等于该值时，新会话切换到直连模式
-const PLAYBACK_MODE_CACHE_TTL_SECONDS = 300; // 播放模式决策缓存时长（秒）
+const DIRECT_MODE_REMAINING_REQUESTS_THRESHOLD = 10000; // 当日剩余请求数低于等于该值时切换到直连模式
+const PLAYBACK_MODE_CACHE_TTL_SECONDS = 90; // 代理模式下的请求量检查间隔（秒）
 const NOTICE_API_CACHE_TTL_SECONDS = 300; // 通知接口缓存时长（秒）
 const IWARA_LOGIN_URL = 'https://api.iwara.tv/user/login';
 const IWARA_LOGIN_RETRY_COOLDOWN_MS = 60000;
@@ -438,6 +438,19 @@ async function fetchIwaraProxy(targetUrl, request, env) {
 	}
 }
 
+async function fetchSignedVideo(target, request) {
+	const headers = new Headers();
+	for (const name of ['Range', 'If-Range', 'Accept', 'Accept-Encoding', 'User-Agent']) {
+		const value = request.headers.get(name);
+		if (value !== null) headers.set(name, value);
+	}
+	try {
+		return await fetch(target, { method: 'GET', headers, redirect: 'follow' });
+	} catch (_) {
+		return jsonResponse({ error: '无法连接视频服务器' }, 502);
+	}
+}
+
 async function getBackendTokenStatus(env) {
 	const cfg = workerConfig(env);
 	const token = normalizeIwaraAuthorization(cfg.iwaraAuthorization || '');
@@ -467,7 +480,7 @@ async function getBackendTokenStatus(env) {
 }
 
 function buildDirectModeNotice(newSiteUrl) {
-	const baseNotice = '今日 Worker 请求量已接近配置上限，新打开的页面已切换为视频直连模式。若当前网络无法直接访问 Iwara 视频源，请稍后重试；免费额度将在北京时间早上 8 点（UTC 0 点）重置。';
+	const baseNotice = '当前为视频直连模式，播放和下载会直接访问 Iwara 视频源。若当前网络无法直连，请稍后重试。免费额度将在北京时间早上 8 点（UTC 0 点）重置。';
 	if (!newSiteUrl) return baseNotice;
 	const siteName = getUrlDisplayName(newSiteUrl);
 	return baseNotice + (siteName ? ` 也可以前往备用站点 ${siteName} 继续观看。` : ' 也可以前往备用站点继续观看。');
@@ -478,12 +491,35 @@ function getUtcDayRange(now = new Date()) {
 	return {
 		dayKey: start.toISOString().slice(0, 10),
 		startIso: start.toISOString(),
-		nowIso: now.toISOString()
+		nowIso: now.toISOString(),
+		secondsUntilReset: Math.ceil((start.getTime() + 86400000 - now.getTime()) / 1000)
 	};
 }
 
-function buildPlaybackModeCacheKey(scriptName, dayKey) {
-	return new Request(`https://playback-mode-cache.internal/${encodeURIComponent(scriptName || 'default')}?day=${encodeURIComponent(dayKey)}`);
+function buildPlaybackModeCacheKey(config, dayKey) {
+	const key = new URL('https://playback-mode-cache.internal/v2/' + encodeURIComponent(config.scriptName));
+	key.searchParams.set('account', config.accountTag);
+	key.searchParams.set('day', dayKey);
+	key.searchParams.set('limit', config.dailyLimit);
+	key.searchParams.set('threshold', config.remainingThreshold);
+	return new Request(key);
+}
+
+async function readCachedPlaybackMode(cacheKey) {
+	try {
+		const response = await caches.default.match(cacheKey);
+		const data = response && await response.json();
+		if (data?.mode === 'proxy' || data?.mode === 'direct') return data;
+	} catch (_) { }
+	return null;
+}
+
+async function shouldRedirectVideo(env) {
+	const config = getPlaybackModeConfig(env);
+	if (config.manualModeRaw) return config.manualMode === 'direct';
+	if (!config.accountTag || !config.apiToken || !config.scriptName) return false;
+	const cached = await readCachedPlaybackMode(buildPlaybackModeCacheKey(config, getUtcDayRange().dayKey));
+	return cached?.mode === 'direct';
 }
 
 function buildNoticeCacheKey(apiUrl) {
@@ -584,21 +620,17 @@ async function getPlaybackModeBootstrap(env, options = {}) {
 	}
 
 	const range = getUtcDayRange();
-	const cacheKey = buildPlaybackModeCacheKey(config.scriptName, range.dayKey);
+	const cacheKey = buildPlaybackModeCacheKey(config, range.dayKey);
 	if (!bypassCache) {
-		try {
-			const cached = await caches.default.match(cacheKey);
-			if (cached) {
-				const data = await cached.json().catch(() => null);
-				if (data && (data.mode === 'proxy' || data.mode === 'direct')) {
-					return Object.assign({}, data, {
-						cacheHit: true,
-						notice: data.mode === 'direct' ? buildDirectModeNotice(config.newSiteUrl) : '',
-						newSiteUrl: data.mode === 'direct' ? config.newSiteUrl : ''
-					});
-				}
-			}
-		} catch (_) { }
+		const cached = await readCachedPlaybackMode(cacheKey);
+		if (cached) {
+			return {
+				...cached,
+				cacheHit: true,
+				notice: cached.mode === 'direct' ? buildDirectModeNotice(config.newSiteUrl) : '',
+				newSiteUrl: cached.mode === 'direct' ? config.newSiteUrl : ''
+			};
+		}
 	}
 
 	try {
@@ -618,10 +650,14 @@ async function getPlaybackModeBootstrap(env, options = {}) {
 			cacheHit: false
 		};
 		try {
+			// 当日已进入直连时保留决定，旧页面的 /view 请求无需重新查 Analytics。
+			const ttl = mode === 'direct'
+				? range.secondsUntilReset
+				: Math.min(config.cacheTtlSeconds, range.secondsUntilReset);
 			await caches.default.put(cacheKey, new Response(JSON.stringify(payload), {
 				headers: {
 					'content-type': 'application/json;charset=UTF-8',
-					'cache-control': `public, max-age=${config.cacheTtlSeconds}`
+					'cache-control': `public, max-age=${ttl}`
 				}
 			}));
 		} catch (_) { }
@@ -745,18 +781,43 @@ async function renderHtml(env) {
 		.replace('"__NOTICE_BOOTSTRAP__"', serializeForInlineScript(noticeState));
 }
 
-function isAllowedIwaraViewTarget(urlObj) {
-	const protocol = String(urlObj.protocol || '').toLowerCase();
-	const host = String(urlObj.hostname || '').toLowerCase();
-	const pathname = String(urlObj.pathname || '');
-	const query = String(urlObj.search || '');
-	const protocolOk = protocol === 'http:' || protocol === 'https:';
-	const hostOk = /^[a-z0-9-]+\.iwara\.tv$/i.test(host);
-	const pathOk = pathname === '/view';
-	const queryOk = query.length > 1;
-	return protocolOk && hostOk && pathOk && queryOk;
+function isAllowedIwaraViewTarget(target) {
+	return (target.protocol === 'http:' || target.protocol === 'https:')
+		&& /^[a-z0-9-]+\.iwara\.tv$/i.test(target.hostname)
+		&& target.pathname === '/view'
+		&& !target.username && !target.password && !target.port && !target.hash;
 }
 
+async function handleVideoProxy(url, request, env) {
+	const values = url.searchParams.getAll('url');
+	if (values.length !== 1 || !values[0] || [...url.searchParams].length !== 1) {
+		return jsonResponse({ error: '请仅通过 url 参数传入完整编码的播放链接' }, 400);
+	}
+
+	let target;
+	try {
+		// 兼容浏览器脚本的双重编码。已解开的 URL 则保留签名内的转义。
+		const raw = values[0];
+		target = new URL(/^https?%3a%2f%2f/i.test(raw) ? decodeURIComponent(raw) : raw);
+	} catch (_) {
+		return jsonResponse({ error: 'url 参数格式错误' }, 400);
+	}
+	if (!isAllowedIwaraViewTarget(target)) {
+		return jsonResponse({ error: '播放链接不符合代理规则' }, 403);
+	}
+
+	const expires = target.searchParams.getAll('expires');
+	const timestamp = Number(expires[0]);
+	if (expires.length !== 1 || !/^\d+$/.test(expires[0]) ||
+		!Number.isSafeInteger(timestamp) || timestamp <= Math.floor(Date.now() / 1000)) {
+		return jsonResponse({ error: '播放链接已过期或缺少有效的 expires，请重新获取播放链接' }, 410);
+	}
+
+	if (await shouldRedirectVideo(env)) {
+		return new Response(null, { status: 302, headers: { 'Location': target.href, 'Cache-Control': 'no-store' } });
+	}
+	return fetchSignedVideo(target, request);
+}
 
 function isAllowedProxyMethod(method) {
 	const mth = String(method || '').toUpperCase();
@@ -764,7 +825,7 @@ function isAllowedProxyMethod(method) {
 }
 
 function isProxyPath(pathname) {
-	return pathname.startsWith('/video/') || pathname.startsWith('/videos') || pathname.startsWith('/file/') || pathname.startsWith('/view');
+	return pathname.startsWith('/video/') || pathname.startsWith('/videos') || pathname.startsWith('/file/') || pathname === '/view';
 }
 
 function normalizePresenceSessionId(value) {
@@ -902,10 +963,13 @@ export class OnlineCounterDurableObject {
 
 export default {
 	async fetch(request, env) {
+		const url = new URL(request.url);
+		if (url.pathname === '/favicon.ico' && (request.method === 'GET' || request.method === 'HEAD')) {
+			return new Response(null, { status: 204, headers: { 'Cache-Control': 'public, max-age=86400' } });
+		}
 		const authFailed = verifyBasicAuth(request, env);
 		if (authFailed) return authFailed;
 
-		let url = new URL(request.url);
 		if (isProxyPath(url.pathname) && !isAllowedProxyMethod(request.method)) {
 			return new Response(JSON.stringify({ error: '仅允许代理GET和OPTIONS请求！' }), {
 				status: 403,
@@ -919,7 +983,7 @@ export default {
 					'allow': 'GET, OPTIONS',
 					'access-control-allow-methods': 'GET, OPTIONS',
 					'access-control-allow-origin': '*',
-					'access-control-allow-headers': 'Content-Type, CustomizedToken, X-Version, Range'
+					'access-control-allow-headers': 'Content-Type, CustomizedToken, X-Version, Range, If-Range'
 				}
 			});
 		}
@@ -984,47 +1048,14 @@ export default {
 		} else if (url.pathname.startsWith('/video/') || url.pathname.startsWith('/videos')) {
 			url.hostname = 'apiq.iwara.tv';
 			return fetchIwaraProxy(url.toString(), request, env);
-		} else if (url.pathname.startsWith('/view')) {
-			let finUrl = url.searchParams.get('url');
-			if (!finUrl) {
-				return new Response('{"error":"缺少url参数值！"}', {
-					status: 400,
-					headers: { "content-type": "application/json;charset=UTF-8" }
-				});
-			}
-
-			let decoded;
-			try {
-				decoded = decodeURIComponent(finUrl);
-			} catch {
-				return new Response('{"error":"url参数格式错误！"}', {
-					status: 400,
-					headers: { "content-type": "application/json;charset=UTF-8" }
-				});
-			}
-
-			let urlObj;
-			try {
-				urlObj = new URL(decoded);
-			} catch {
-				return new Response('{"error":"url参数格式错误！"}', {
-					status: 400,
-					headers: { "content-type": "application/json;charset=UTF-8" }
-				});
-			}
-
-			if (!isAllowedIwaraViewTarget(urlObj)) {
-				return new Response('{"error":"请勿滥用接口！"}', {
-					status: 403,
-					headers: { "content-type": "application/json;charset=UTF-8" },
-				});
-			}
-			return fetchIwaraProxy(decoded, request, env);
+		} else if (url.pathname === '/view') {
+			return handleVideoProxy(url, request, env);
 		} else if (url.pathname.startsWith('/file/')) {
 			url.hostname = 'filesq.iwara.tv';
 			return fetchIwaraProxy(url.toString(), request, env);
 		}
-		return env.ASSETS.fetch(request);
+		if (typeof env?.ASSETS?.fetch === 'function') return env.ASSETS.fetch(request);
+		return new Response('Not Found', { status: 404 });
 	}
 
 };
@@ -2195,8 +2226,8 @@ const html = `
 			color: var(--muted);
 		}
 
-		.input-clear {
-			width: 30px;
+		.input-clear,
+		.input-paste {
 			height: 30px;
 			flex: none;
 			display: inline-grid;
@@ -2206,6 +2237,17 @@ const html = `
 			background: var(--surface-2);
 			transition: color .18s ease, background .18s ease, transform .18s ease;
 			touch-action: manipulation;
+		}
+
+		.input-clear {
+			width: 30px;
+		}
+
+		.input-paste {
+			padding: 0 9px;
+			font-size: 12px;
+			font-weight: 600;
+			white-space: nowrap;
 		}
 
 		.input-clear[hidden] {
@@ -2218,12 +2260,15 @@ const html = `
 		}
 
 		.input-clear:hover,
-		.input-clear:focus-visible {
+		.input-clear:focus-visible,
+		.input-paste:hover,
+		.input-paste:focus-visible {
 			color: var(--primary);
 			background: rgba(94, 114, 228, .12);
 		}
 
-		.input-clear:active {
+		.input-clear:active,
+		.input-paste:active {
 			transform: scale(.92);
 		}
 
@@ -3682,6 +3727,7 @@ const html = `
 					<svg class="i" aria-hidden="true"><use href="#i-link"/></svg>
 					<input id="video" class="form" type="text" placeholder="填视频ID或链接" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" />
 					<button id="clearVideoInput" class="input-clear" type="button" aria-label="清空视频 ID 或链接" title="清空" hidden><svg class="i"><use href="#i-x"/></svg></button>
+					<button id="pasteVideoLink" class="input-paste" type="button" aria-label="粘贴 Iwara 视频链接">粘贴</button>
 				</div>
 				<div class="sel">
 					<span>站点</span>
@@ -3748,11 +3794,14 @@ const html = `
 			const btnCloseOverlay = q('#closeButton');
 			const inputVideo = q('#video');
 			const clearVideoInputButton = q('#clearVideoInput');
+			const pasteVideoLinkButton = q('#pasteVideoLink');
+			let clipboardRead = null;
 			function syncVideoInputClearButton() {
 				if (!clearVideoInputButton || !inputVideo) return;
 				clearVideoInputButton.hidden = !String(inputVideo.value || '').length;
 			}
 			function setVideoInputValue(value) {
+				clipboardRead = null;
 				inputVideo.value = value == null ? '' : String(value);
 				syncVideoInputClearButton();
 			}
@@ -3777,11 +3826,13 @@ const html = `
 				pendingStartTimeSec = 0;
 			let currentYoutubePlayer = null;
 			let youtubeIframeApiPromise = null;
+			let videoLoad = null;
 			const ONLINE_SESSION_STORAGE_KEY = 'iwara_site_presence_session_v1';
 			const ONLINE_WS_PATH = '/online-presence';
 			const ONLINE_PRESENCE_ENABLED = '__ONLINE_PRESENCE_ENABLED__' === 'true';
 			const ONLINE_RECONNECT_MIN_DELAY_MS = 1500;
 			const ONLINE_RECONNECT_MAX_DELAY_MS = 12000;
+			const ONLINE_MAX_RECONNECT_ATTEMPTS = 6;
 			const ONLINE_STALE_AFTER_MS = 30000;
 			const ONLINE_LAZY_CONNECT_DELAY_MS = 8000;
 			const PRESENCE_ACTIVATION_EVENTS = ['pointerdown', 'keydown', 'scroll', 'touchstart'];
@@ -4218,7 +4269,7 @@ const html = `
 			}
 
 			function buildDownloadResourceUrl(videoUrl) {
-				return videoUrl ? ('/view?url=' + encodeURIComponent(videoUrl)) : '';
+				return videoUrl ? buildPlaybackResourceUrl(videoUrl) : '';
 			}
 
 			function notifyPlaybackModeIfNeeded(retryCount = 0) {
@@ -4271,12 +4322,22 @@ const html = `
 				presenceReconnectTimer = 0;
 			}
 
+			function canConnectPresence() {
+				return document.visibilityState !== 'hidden' && navigator.onLine !== false;
+			}
+
 			function schedulePresenceReconnect() {
-				if (presenceClosedByClient || presenceReconnectTimer) return;
-				const delay = Math.min(ONLINE_RECONNECT_MIN_DELAY_MS * Math.pow(1.8, presenceReconnectAttempts), ONLINE_RECONNECT_MAX_DELAY_MS);
-				presenceReconnectAttempts += 1;
+				if (presenceClosedByClient || presenceReconnectTimer || !canConnectPresence()) return;
+				if (presenceReconnectAttempts >= ONLINE_MAX_RECONNECT_ATTEMPTS) {
+					bindPresenceActivationEvents();
+					return;
+				}
+				const backoff = ONLINE_RECONNECT_MIN_DELAY_MS * Math.pow(1.8, presenceReconnectAttempts);
+				const delay = Math.min(backoff, ONLINE_RECONNECT_MAX_DELAY_MS) * (.8 + Math.random() * .2);
 				presenceReconnectTimer = setTimeout(() => {
 					presenceReconnectTimer = 0;
+					if (!canConnectPresence()) return;
+					presenceReconnectAttempts += 1;
 					connectSitePresence();
 				}, delay);
 			}
@@ -4323,12 +4384,13 @@ const html = `
 			function activateSitePresence() {
 				if (!ONLINE_PRESENCE_ENABLED) return;
 				clearPresenceActivationTimer();
-				if (document.visibilityState === 'hidden') {
+				if (!canConnectPresence()) {
 					bindPresenceActivationEvents();
 					return;
 				}
 				presenceActivated = true;
 				removePresenceActivationListeners();
+				presenceReconnectAttempts = 0;
 				connectSitePresence();
 			}
 
@@ -4344,7 +4406,7 @@ const html = `
 			}
 
 			function connectSitePresence() {
-				if (!ONLINE_PRESENCE_ENABLED || !onlinePresenceCard) return;
+				if (!ONLINE_PRESENCE_ENABLED || !onlinePresenceCard || !canConnectPresence()) return;
 				if (!('WebSocket' in window)) {
 					setPresenceStatus('error');
 					return;
@@ -4365,9 +4427,11 @@ const html = `
 				const wsUrl = wsScheme + '//' + location.host + ONLINE_WS_PATH + '?sid=' + encodeURIComponent(presenceSessionId);
 				const ws = new WebSocket(wsUrl);
 				presenceSocket = ws;
+				let openedAt = 0;
 
 				ws.addEventListener('open', () => {
-					presenceReconnectAttempts = 0;
+					if (presenceSocket !== ws) return;
+					openedAt = Date.now();
 					if (Date.now() - presenceLastCountAt > ONLINE_STALE_AFTER_MS) {
 						setPresenceStatus('pending');
 					} else {
@@ -4376,16 +4440,20 @@ const html = `
 				});
 
 				ws.addEventListener('message', (event) => {
-					handlePresenceMessage(event.data);
+					if (presenceSocket === ws) handlePresenceMessage(event.data);
 				});
 
 				ws.addEventListener('error', () => {
-					setPresenceStatus('error');
+					if (presenceSocket === ws) setPresenceStatus('error');
 				});
 
 				ws.addEventListener('close', () => {
-					if (presenceSocket === ws) presenceSocket = null;
+					if (presenceSocket !== ws) return;
+					presenceSocket = null;
 					if (presenceClosedByClient) return;
+					if (openedAt && Date.now() - openedAt >= ONLINE_STALE_AFTER_MS) {
+						presenceReconnectAttempts = 0;
+					}
 
 					if (Date.now() - presenceLastCountAt <= ONLINE_STALE_AFTER_MS) {
 						setPresenceStatus('pending');
@@ -4401,6 +4469,7 @@ const html = `
 				presenceClosedByClient = true;
 				clearPresenceActivationTimer();
 				clearPresenceReconnectTimer();
+				removePresenceActivationListeners();
 				if (!presenceSocket) return;
 				try {
 					presenceSocket.close(1000, 'page closing');
@@ -4581,42 +4650,23 @@ const html = `
 				});
 			}
 
-			// 页面载入后激活动画效果，若 URL 带有 id 参数则自动播放
-
-			let clipboardAutoAttempted = false;
-			let clipboardGestureAttempted = false;
-			let clipboardPromptHandled = false;
-			let clipboardReadInFlight = false;
-			let clipboardFocusRetryUsed = false;
-			let clipboardAutoHintShown = false;
-			let clipboardGestureHintShown = false;
-			let lastClipboardPromptedId = '';
+			let clipboardEntry = 0;
+			let clipboardCheckedEntry = -1;
+			let clipboardPromptOpen = false;
+			let lastClipboardPromptedLink = '';
 			let lastClipboardPromptedAt = 0;
 			const CLIPBOARD_PROMPT_DEDUPE_MS = 3500;
-			const CLIPBOARD_DEBUG_ENABLED = new URLSearchParams(location.search).get('clipdebug') === '1' || localStorage.getItem('clipboard_debug_v1') === '1';
-			function clipboardLog(){
-				if (!CLIPBOARD_DEBUG_ENABLED) return;
-				try { console.log.apply(console, ['[clipboard]'].concat(Array.from(arguments))); } catch (_) {}
-			}
-
-			function showClipboardRestrictionHintOnce(message, kind = 'auto') {
-				if (kind === 'gesture') {
-					if (clipboardGestureHintShown) return;
-					clipboardGestureHintShown = true;
-				} else {
-					if (clipboardAutoHintShown) return;
-					clipboardAutoHintShown = true;
-				}
-				showClipboardSoftTip(message || '浏览器限制自动读取剪切板，请点击页面任意位置后重试；也可以手动粘贴视频链接。');
+			let clipboardDebug = new URLSearchParams(location.search).get('clipdebug') === '1';
+			try { clipboardDebug ||= localStorage.getItem('clipboard_debug_v1') === '1'; } catch (_) {}
+			function clipboardLog(...args) {
+				if (clipboardDebug) console.debug('[clipboard]', ...args);
 			}
 
 			async function getClipboardReadPermissionState() {
-				// clipboard-read 权限查询只在部分 Chromium 浏览器可用；Safari / Firefox 通常不支持。
-				// Permissions API 没有通用的 permissions.request()，实际授权由 readText() 触发。
-				if (!navigator.permissions || typeof navigator.permissions.query !== 'function') return 'unsupported';
+				// Firefox 与部分 WebView 不提供 clipboard-read 权限查询。
 				try {
-					const status = await navigator.permissions.query({ name: 'clipboard-read' });
-					return status && status.state ? status.state : 'unknown';
+					const status = await navigator.permissions?.query({ name: 'clipboard-read' });
+					return status?.state || 'unsupported';
 				} catch (_) {
 					return 'unsupported';
 				}
@@ -4629,6 +4679,7 @@ const html = `
 					tip = document.createElement('div');
 					tip.id = 'clipboardSoftTip';
 					tip.className = 'clipboard-soft-tip';
+					tip.setAttribute('role', 'status');
 					document.body.appendChild(tip);
 				}
 				tip.textContent = message;
@@ -4638,44 +4689,48 @@ const html = `
 				clearTimeout(showClipboardSoftTip._timer);
 				showClipboardSoftTip._timer = setTimeout(() => {
 					tip.classList.remove('show');
-				}, 2600);
+				}, 4200);
 			}
 
 			function isClipboardAutoplaySuppressed() {
-				return !!(iframeContainer && iframeContainer.style.display === 'flex');
+				return iframeContainer.style.display === 'flex' || loadingMask?.classList.contains('show') ||
+					clipboardPromptOpen || !!document.querySelector('.swal-overlay--show-modal');
+			}
+
+			function parseIwaraVideoLink(raw) {
+				let url;
+				try {
+					url = new URL(raw);
+				} catch (_) {
+					return null;
+				}
+				if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || url.port) return null;
+				const host = /^(?:www\\.)?iwara\\.(tv|ai)$/.exec(url.hostname);
+				const path = /^\\/video\\/([0-9A-Za-z]{9,})(?:\\/|$)/i.exec(url.pathname);
+				return host && path ? { id: path[1], url: url.href, type: host[1] } : null;
 			}
 
 			function extractIwaraVideoInfoFromText(text) {
 				const raw = String(text || '').trim();
 				if (!raw) return null;
-				let parsedUrl;
-				try {
-					parsedUrl = new URL(raw);
-				} catch {
-					return null;
+				if (!/\\s/.test(raw)) {
+					const link = raw.startsWith('//') ? 'https:' + raw
+						: /^(?:www\\.)?iwara\\.(?:tv|ai)\\//i.test(raw) ? 'https://' + raw : raw;
+					const info = parseIwaraVideoLink(link);
+					if (info) return info;
 				}
-				const protocol = String(parsedUrl.protocol || '').toLowerCase();
-				if (protocol !== 'http:' && protocol !== 'https:') return null;
-				const hostname = String(parsedUrl.hostname || '').toLowerCase();
-				let siteType = null;
-				if (hostname === 'www.iwara.tv') siteType = 'tv';
-				if (hostname === 'www.iwara.ai') siteType = 'ai';
-				if (!siteType) return null;
-				const parts = String(parsedUrl.pathname || '').split('/').filter(Boolean);
-				if (parts.length < 2 || parts[0].toLowerCase() !== 'video') return null;
-				const id = parts[1];
-				if (!/^[0-9A-Za-z]{9,}$/.test(id)) return null;
-				return { id, url: parsedUrl.toString(), type: siteType };
+				const links = raw.match(/https?:\\/\\/[^\\s<>"'，。！？、）】]+/gi) || [];
+				for (const link of links) {
+					const info = parseIwaraVideoLink(link.replace(/[.,!?;:)\\]}]+$/, ''));
+					if (info) return info;
+				}
+				return null;
 			}
 
-			function getCurrentInputVideoId() {
-				const raw = String(inputVideo && inputVideo.value || '').trim();
-				if (!raw) return '';
-				const info = extractIwaraVideoInfoFromText(raw);
-				if (info && info.id) return info.id;
-				return /^[0-9A-Za-z]{9,}$/.test(raw) ? raw : '';
+			function fillIwaraVideoLink(info) {
+				applySiteType(info.type);
+				setVideoInputValue(info.id);
 			}
-
 
 			async function promptQualityBeforePlay() {
 				const qualitySelect = document.createElement('select');
@@ -4781,167 +4836,95 @@ const html = `
 				return qualitySelect.value || null;
 			}
 			async function promptPlayDetectedIwaraLink(info) {
-				if (!info || clipboardPromptHandled) return;
+				if (isClipboardAutoplaySuppressed()) return;
+				const key = info.type + ':' + info.id;
 				const now = Date.now();
-				if (info.id === lastClipboardPromptedId && now - lastClipboardPromptedAt < CLIPBOARD_PROMPT_DEDUPE_MS) {
-					clipboardLog('同一剪切板链接短时间内已提示，跳过重复弹窗！', info.id);
-					clipboardPromptHandled = true;
-					return;
-				}
-				lastClipboardPromptedId = info.id;
+				if (key === lastClipboardPromptedLink && now - lastClipboardPromptedAt < CLIPBOARD_PROMPT_DEDUPE_MS) return;
+				lastClipboardPromptedLink = key;
 				lastClipboardPromptedAt = now;
-				clipboardPromptHandled = true;
-				const shouldPlay = await swal({
-					title: '播放提示',
-					text: '检测到剪切板中存在 Iwara 网站视频链接：' + info.url + '。是否需要播放？',
-					buttons: {
-						cancel: { text: "不播放", value: false, visible: true },
-						confirm: { text: "播放", value: true }
-					}
-				});
-				if (!shouldPlay) return;
-				const selectedQuality = await promptQualityBeforePlay();
-				if (!selectedQuality) return;
-				selectQuality.value = selectedQuality;
-				applySiteType(info.type);
-				setVideoInputValue(info.id);
-				playVideoById();
+				clipboardPromptOpen = true;
+				try {
+					const shouldPlay = await swal({
+						title: '播放提示',
+						text: '剪贴板中的 Iwara 视频链接 ' + info.url + '，是否播放？',
+						buttons: {
+							cancel: { text: '不播放', value: false, visible: true },
+							confirm: { text: '播放', value: true }
+						}
+					});
+					if (!shouldPlay) return;
+					const selectedQuality = await promptQualityBeforePlay();
+					if (!selectedQuality) return;
+					selectQuality.value = selectedQuality;
+					fillIwaraVideoLink(info);
+					void playVideoById();
+				} finally {
+					clipboardPromptOpen = false;
+				}
 			}
 
 			function isClipboardReadAvailable() {
-				return !!(window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.readText === 'function');
+				return window.isSecureContext && typeof navigator.clipboard?.readText === 'function';
 			}
 
-			async function autoPlayClipboardIwaraLink(fromUserGesture = false, forceAutoRetry = false) {
-				clipboardLog('剪切板读取开始', 'fromUserGesture=', fromUserGesture, 'force=', forceAutoRetry, 'handled=', clipboardPromptHandled);
-				if (isClipboardAutoplaySuppressed()) {
-					clipboardLog('当前播放器活跃，跳过剪切板检测！');
-					return;
-				}
-				if (clipboardPromptHandled || clipboardReadInFlight) return;
+			function showManualPasteHint(prefix = '') {
+				inputVideo.focus({ preventScroll: true });
+				inputVideo.select();
+				showClipboardSoftTip(prefix + '请在输入框长按选择「粘贴」，或按 Ctrl+V / ⌘V。');
+			}
+
+			function canReadClipboardOnEntry() {
+				return document.visibilityState === 'visible' && document.hasFocus() &&
+					document.activeElement !== inputVideo && !isClipboardAutoplaySuppressed();
+			}
+
+			async function readIwaraClipboard(explicit, entry = clipboardEntry) {
+				if (clipboardRead?.explicit || (!explicit && clipboardRead)) return;
 				if (!isClipboardReadAvailable()) {
-					clipboardLog('剪切板读取 API 不可用！', 'secure=', window.isSecureContext, 'hasClipboard=', !!navigator.clipboard);
-					if (fromUserGesture) showClipboardRestrictionHintOnce('当前浏览器或 APP 未开放剪切板读取能力，请手动粘贴 Iwara 视频链接。', 'gesture');
+					if (explicit) showManualPasteHint();
 					return;
 				}
-				if (fromUserGesture) {
-					if (clipboardGestureAttempted) return;
-					clipboardGestureAttempted = true;
-				} else {
-					if (clipboardAutoAttempted && !forceAutoRetry) return;
-					clipboardAutoAttempted = true;
-				}
 
-				clipboardReadInFlight = true;
+				const attempt = { explicit };
+				clipboardRead = attempt;
+				let value;
 				try {
-					// 必须在真实用户手势事件的同步调用栈中直接调用 readText，
-					// 不要先 await 权限查询，否则 Firefox / Safari 可能丢失 transient activation。
-					const readPromise = navigator.clipboard.readText();
-					const clipboardText = String(await readPromise || '').trim();
-					clipboardLog('剪切板读取成功，文本长度：', clipboardText.length);
-					const info = extractIwaraVideoInfoFromText(clipboardText);
-					if (!info) {
-						clipboardLog('剪切板中没有可识别的 Iwara 视频链接！');
-						return;
-					}
-					const currentInputVideoId = getCurrentInputVideoId();
-					if (currentInputVideoId && currentInputVideoId === info.id) {
-						clipboardLog('剪切板视频 ID 与输入框一致，跳过提示！', info.id);
-						return;
-					}
-					await promptPlayDetectedIwaraLink(info);
-				} catch (err) {
-					clipboardLog('剪切板读取失败！', err && (err.name + ': ' + err.message));
-					const errName = String(err && err.name || '').toLowerCase();
-					const errMsg = String(err && err.message || '').toLowerCase();
-					const denied = errName === 'notallowederror' || errMsg.indexOf('not focused') >= 0 || errMsg.indexOf('permission') >= 0 || errMsg.indexOf('denied') >= 0;
-					if (!fromUserGesture && errMsg.indexOf('not focused') >= 0) {
-						clipboardAutoAttempted = false;
-						clipboardLog('页面可见但尚未获得焦点，等待 window.focus 补充重试！');
-						if (!clipboardFocusRetryUsed) {
-							clipboardFocusRetryUsed = true;
-							setTimeout(() => {
-								if (document.visibilityState === 'visible' && !isClipboardAutoplaySuppressed() && !clipboardReadInFlight && !clipboardPromptHandled && !clipboardAutoAttempted) {
-									void autoPlayClipboardIwaraLink(false, true);
-								}
-							}, 160);
-						}
-					}
-					if (denied && !clipboardPromptHandled) {
-						// 权限状态仅用于诊断/提示；异步查询不阻塞 finally，也不放在 readText() 之前，
-						// 避免错过随后到达的 window.focus 自动补读，以及丢失用户激活状态。
-						void getClipboardReadPermissionState().then(permissionState => {
-							clipboardLog('clipboard-read 权限状态：', permissionState);
-							if (clipboardReadInFlight || clipboardPromptHandled) return;
-							if (permissionState === 'denied') {
-								showClipboardRestrictionHintOnce('剪切板权限当前处于拒绝状态。请在浏览器/APP的网站设置中将“剪切板”改为允许，或手动粘贴视频链接。', fromUserGesture ? 'gesture' : 'auto');
-							} else if (fromUserGesture) {
-								showClipboardRestrictionHintOnce('浏览器未允许读取剪切板。请按浏览器提示选择“粘贴/允许”，或检查网站剪切板权限；也可以手动粘贴链接。', 'gesture');
-							} else {
-								showClipboardRestrictionHintOnce('浏览器可能限制后台自动读取剪切板；请点击页面任意位置后重试，或手动粘贴视频链接。', 'auto');
-							}
-						});
-					}
-				} finally {
-					clipboardReadInFlight = false;
+					// 显式读取直接从 click 进入，保留浏览器需要的用户激活。
+					value = await navigator.clipboard.readText();
+				} catch (error) {
+					clipboardLog('读取失败', error?.name);
+					if (clipboardRead !== attempt) return;
+					clipboardRead = null;
+					if (explicit && document.visibilityState === 'visible' && !isClipboardAutoplaySuppressed()) showManualPasteHint();
+					return;
 				}
-			}
-
-			let clipboardGestureProbeActive = false;
-			let clipboardEntryCycleActive = false;
-
-			function triggerClipboardCheckOnEntry(_reason = 'entry') {
-				clipboardLog('页面重新进入前台', _reason, 'visibility=', document.visibilityState);
+				if (clipboardRead !== attempt) return;
+				clipboardRead = null;
 				if (document.visibilityState === 'hidden' || isClipboardAutoplaySuppressed()) return;
-				if (!clipboardEntryCycleActive) {
-					clipboardEntryCycleActive = true;
-					clipboardAutoAttempted = false;
-					clipboardGestureAttempted = false;
-					clipboardFocusRetryUsed = false;
-					clipboardPromptHandled = false;
-					bindClipboardGestureProbe();
-				} else {
-					clipboardLog('同一次前台切换事件已处理，检查是否需要补一次焦点重试！');
+				if (!explicit && (entry !== clipboardEntry || !canReadClipboardOnEntry())) return;
+
+				const info = extractIwaraVideoInfoFromText(value);
+				if (explicit) {
+					if (info) fillIwaraVideoLink(info);
+					else showManualPasteHint('未读取到 Iwara 视频链接。');
+					return;
 				}
-				// visibilitychange 有时先于 window.focus；若首次读取因页面尚未真正获得焦点而失败，
-				// catch 会复位 clipboardAutoAttempted，让后续 focus 事件补做一次自动读取。
-				if (!clipboardAutoAttempted && !clipboardReadInFlight && !clipboardPromptHandled) {
-					void autoPlayClipboardIwaraLink(false, true);
-				}
+				if (!info) return;
+				const current = extractIwaraVideoInfoFromText(inputVideo.value);
+				const currentId = current?.id || inputVideo.value.trim();
+				const currentType = current?.type || getCurrentSiteType();
+				if (info.id !== currentId || info.type !== currentType) await promptPlayDetectedIwaraLink(info);
 			}
 
-			function bindClipboardGestureProbe() {
-				if (clipboardGestureProbeActive) return;
-				clipboardGestureProbeActive = true;
-				const cleanup = () => {
-					document.removeEventListener('pointerdown', onPointerDown, true);
-					document.removeEventListener('pointerup', onPointerUp, true);
-					document.removeEventListener('click', onClick, true);
-					clipboardGestureProbeActive = false;
-				};
-				const tryFromGesture = (event) => {
-					const target = event && event.target;
-					if (target && typeof target.closest === 'function' && target.closest('#clearVideoInput')) return;
-					if (event && event.type === 'pointerdown' && event.pointerType !== 'mouse') return;
-					if (event && event.type === 'pointerup' && event.pointerType === 'mouse') return;
-					// 自动读取尚未结束时不消费本次手势，保留监听，等待下一次真实手势重试。
-					if (clipboardReadInFlight) return;
-					cleanup();
-					clipboardLog('真实用户手势触发剪切板重试！', event && event.type);
-					void autoPlayClipboardIwaraLink(true);
-				};
-				function onPointerDown(event) { tryFromGesture(event); }
-				function onPointerUp(event) { tryFromGesture(event); }
-				function onClick(event) { tryFromGesture(event); }
-				document.addEventListener('pointerdown', onPointerDown, true);
-				document.addEventListener('pointerup', onPointerUp, true);
-				document.addEventListener('click', onClick, true);
-			}
-
-			function bindClipboardFallbackEvents() {
-				// 只在输入框的真实点击事件中兜底；不在 focus 事件读取，
-				// 避免移动端 touchstart 阶段先触发 focus、消耗掉 touchend 的用户激活。
-				inputVideo.addEventListener('click', () => void autoPlayClipboardIwaraLink(true), { passive: true });
+			async function triggerClipboardCheckOnEntry() {
+				const entry = clipboardEntry;
+				if (clipboardCheckedEntry === entry || clipboardRead || !canReadClipboardOnEntry() || !isClipboardReadAvailable()) return;
+				clipboardCheckedEntry = entry;
+				const permission = await getClipboardReadPermissionState();
+				clipboardLog('自动读取权限', permission);
+				if (permission === 'granted' && entry === clipboardEntry && canReadClipboardOnEntry()) {
+					void readIwaraClipboard(false, entry);
+				}
 			}
 
 			document.addEventListener('DOMContentLoaded', () => {
@@ -4967,51 +4950,56 @@ const html = `
 					pendingStartTimeSec = parseStartTimeSec(tParam);
 					playVideoById();
 				} else {
-					setTimeout(() => {
-						triggerClipboardCheckOnEntry('initial-load');
-						bindClipboardFallbackEvents();
-					}, 300);
+					setTimeout(triggerClipboardCheckOnEntry, 300);
 				}
 			});
 
 			window.addEventListener('pageshow', (evt) => {
 				if (ONLINE_PRESENCE_ENABLED && presenceClosedByClient) {
-					if (presenceActivated) connectSitePresence();
+					if (presenceActivated) activateSitePresence();
 					else scheduleLazyPresenceConnect();
 				}
 				if (evt && evt.persisted) {
-					triggerClipboardCheckOnEntry('pageshow-bfcache');
+					void triggerClipboardCheckOnEntry();
 				}
 			});
 
 			window.addEventListener('pagehide', () => {
 				disconnectSitePresence();
-				clipboardEntryCycleActive = false;
+				clipboardEntry++;
+				clipboardRead = null;
 			});
 
 			window.addEventListener('blur', () => {
-				// 浏览器标签页切换或切到其他桌面应用时，允许下一次回到页面触发检测。
-				clipboardEntryCycleActive = false;
+				clipboardEntry++;
+				if (!clipboardRead?.explicit) clipboardRead = null;
 			});
 
 			document.addEventListener('visibilitychange', () => {
 				if (document.visibilityState === 'hidden') {
-					clipboardEntryCycleActive = false;
+					clipboardEntry++;
+					clipboardRead = null;
+					clearPresenceReconnectTimer();
 					return;
 				}
 				if (document.visibilityState === 'visible') {
-					triggerClipboardCheckOnEntry('visibilitychange-visible');
-					if (ONLINE_PRESENCE_ENABLED && presenceActivated && presenceClosedByClient) {
-						connectSitePresence();
+					void triggerClipboardCheckOnEntry();
+					if (ONLINE_PRESENCE_ENABLED && presenceActivated && !presenceSocket) {
+						activateSitePresence();
 					} else if (ONLINE_PRESENCE_ENABLED && !presenceActivated) {
 						scheduleLazyPresenceConnect();
 					}
 				}
 			});
 
-			window.addEventListener('focus', () => {
-				triggerClipboardCheckOnEntry('window-focus');
-			});			function parseStartTimeSec(rawValue) {
+			window.addEventListener('offline', clearPresenceReconnectTimer);
+			window.addEventListener('online', () => {
+				if (presenceActivated && !presenceSocket) activateSitePresence();
+			});
+
+			window.addEventListener('focus', triggerClipboardCheckOnEntry);
+
+			function parseStartTimeSec(rawValue) {
 				const sec = Number.parseInt(rawValue, 10);
 				return Number.isFinite(sec) && sec > 0 ? sec : 0;
 			}
@@ -5107,15 +5095,10 @@ const html = `
 			btnShareMoment.addEventListener('click', () => copyMomentLinkToClipboard());
 			btnToken.addEventListener('click', () => saveToken());
 			btnCloseOverlay.addEventListener('click', () => {
-				anime4k.close();
-				videoElement.pause();
-				videoElement.currentTime = 0;
+				releasePlaybackVideo();
 				iframeContainer.style.display = 'none';
 				setPresenceVisibility(true);
 				hideLoading();
-				// 清除旧监听器（避免重复绑定）
-				videoElement.onerror = null;
-				document.querySelectorAll('.videoSource').forEach(src => src.onerror = null);
 
 				// 清理 YouTube iframe并恢复界面状态
 				destroyYouTubePlayer();
@@ -5140,18 +5123,21 @@ const html = `
 				inputVideo.focus({ preventScroll: true });
 			});
 
-			// 输入框 URL 转 ID 解析
-			inputVideo.addEventListener('input', () => {
+			pasteVideoLinkButton.addEventListener('click', () => void readIwaraClipboard(true));
+			inputVideo.addEventListener('paste', event => {
+				clipboardRead = null;
+				const info = extractIwaraVideoInfoFromText(event.clipboardData?.getData('text/plain'));
+				if (info) {
+					event.preventDefault();
+					fillIwaraVideoLink(info);
+				}
+			});
+			inputVideo.addEventListener('input', event => {
+				clipboardRead = null;
 				syncVideoInputClearButton();
-				const url = inputVideo.value;
-				if (url.startsWith('https://www.iwara.tv/video/') || url.startsWith('https://www.iwara.ai/video/')) {
-					const info = extractIwaraVideoInfoFromText(url);
-					if (!info) return;
-					const newId = info.id;
-					setTimeout(() => {
-						applySiteType(info.type);
-						setVideoInputValue(newId);
-					}, 200);
+				if (event.inputType === 'insertFromPaste' || event.inputType === 'insertFromDrop') {
+					const info = extractIwaraVideoInfoFromText(inputVideo.value);
+					if (info) fillIwaraVideoLink(info);
 				}
 			});
 
@@ -5234,18 +5220,7 @@ const html = `
 					const finalUrl = buildPlaybackResourceUrl(currentVideoUrl);
 
 					showLoading('正在准备播放器...');
-
-					// 播放视频
-					anime4k.close();
-					videoElement.pause();
-					videoElement.currentTime = 0;
-					iframeContainer.style.display = 'none';
-					setPresenceVisibility(false);
-					iframeContainer.style.display = 'flex';
-					const videoSource = document.querySelector('.videoSource');
-					videoSource.src = finalUrl + '#t=' + getStartTimeForPlayback(); // 设置 video 源链接
-					videoElement.load(); // 加载视频
-					anime4k.open();
+					loadPlaybackVideo(finalUrl, getStartTimeForPlayback());
 				});
 			});
 
@@ -5291,6 +5266,9 @@ const html = `
 
 			// 播放视频逻辑
 			async function playVideoById() {
+				clipboardRead = null;
+				const info = extractIwaraVideoInfoFromText(inputVideo.value);
+				if (info) fillIwaraVideoLink(info);
 				const id = inputVideo.value.trim() || 'Hvfo6PVnB9mnsD';
 				const validId = /^[0-9a-zA-Z]{9,}$/;
 				if (!id) {
@@ -5331,8 +5309,7 @@ const html = `
 								const startSeconds = getStartTimeForPlayback();
 
 								// 使用 iframe 播放 YouTube 视频
-								anime4k.close();
-								videoElement.pause();
+								releasePlaybackVideo();
 								videoStage.hidden = true;
 								btnAnime4k.hidden = true;
 								// 隐藏下载按钮 (YouTube无法直接下载)
@@ -5515,23 +5492,7 @@ const html = `
 						return swalAlert('播放链接不符合安全规则，已拦截！');
 					}
 					const finalUrl = buildPlaybackResourceUrl(currentVideoUrl);
-
-					// 播放视频
-					anime4k.close();
-					videoElement.pause();
-					videoElement.currentTime = 0;
-					iframeContainer.style.display = 'none';
-					setPresenceVisibility(false);
-					iframeContainer.style.display = 'flex';
-					const videoSource = document.querySelector('.videoSource');
-					videoSource.src = finalUrl + '#t=' + getStartTimeForPlayback(); // 设置 video 源链接
-					// 清除旧监听器（避免重复绑定）
-					videoElement.onerror = null;
-					document.querySelectorAll('.videoSource').forEach(src => src.onerror = null);
-					// 绑定监听器
-					bindVideoErrorHandlers();
-					videoElement.load(); // 加载视频
-					anime4k.open();
+					loadPlaybackVideo(finalUrl, getStartTimeForPlayback());
 
 				} catch (err) {
 					swalAlert('出现错误：' + err);
@@ -5540,9 +5501,29 @@ const html = `
 				}
 			}
 
-			// 监听视频播放失败事件
-			function bindVideoErrorHandlers() {
+			function releasePlaybackVideo() {
+				videoLoad?.abort();
+				videoLoad = null;
+				anime4k.close();
+				videoElement.pause();
+				const source = videoElement.querySelector('.videoSource');
+				if (source.getAttribute('src')) {
+					source.removeAttribute('src');
+					videoElement.load();
+				}
+			}
+
+			function loadPlaybackVideo(url, startTime) {
+				videoLoad?.abort();
+				anime4k.close();
+				videoElement.pause();
+				const load = videoLoad = new AbortController();
+				const { signal } = load;
+				const source = videoElement.querySelector('.videoSource');
+				let errorShown = false;
 				const handleVideoError = () => {
+					if (signal.aborted || errorShown) return;
+					errorShown = true;
 					swal({
 						title: '播放失败',
 						text: '媒体无法加载，可能是服务器或网络故障，或者格式不被支持！是否重新请求视频？',
@@ -5558,15 +5539,26 @@ const html = `
 							}
 						}
 					}).then(req => {
+						if (signal.aborted) return;
 						videoElement.pause();
-						if (req) playVideoById();
+						if (req) {
+							pendingStartTimeSec = startTime;
+							playVideoById();
+						}
 					});
 				};
-
-				videoElement.addEventListener('error', handleVideoError);
-				document.querySelectorAll('.videoSource').forEach(src => {
-					src.addEventListener('error', handleVideoError);
-				});
+				videoElement.addEventListener('error', handleVideoError, { signal });
+				source.addEventListener('error', handleVideoError, { signal });
+				if (startTime > 0) {
+					videoElement.addEventListener('loadedmetadata', () => {
+						videoElement.currentTime = Math.min(startTime, videoElement.duration || startTime);
+					}, { once: true, signal });
+				}
+				setPresenceVisibility(false);
+				iframeContainer.style.display = 'flex';
+				source.src = url;
+				videoElement.load();
+				anime4k.open();
 			}
 
 			// 根据清晰度从播放列表中选取链接
@@ -5599,7 +5591,7 @@ const html = `
 				return choice === 'R18' || choice === 'General' ? choice : '';
 			}
 
-						function isAllowedViewSourceUrl(rawUrl) {
+			function isAllowedViewSourceUrl(rawUrl) {
 				try {
 					const u = new URL(rawUrl);
 					const protocol = String(u.protocol || '').toLowerCase();
@@ -5607,7 +5599,7 @@ const html = `
 					const pathname = String(u.pathname || '');
 					const query = String(u.search || '');
 					const protocolOk = protocol === 'http:' || protocol === 'https:';
-					const hostOk = /^[a-z0-9-]+\.iwara\.tv$/i.test(host);
+					const hostOk = /^[a-z0-9-]+\\.iwara\\.tv$/i.test(host);
 					const pathOk = pathname === '/view';
 					const queryOk = query.length > 1;
 					return protocolOk && hostOk && pathOk && queryOk;

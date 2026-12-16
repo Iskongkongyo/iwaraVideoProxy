@@ -33,7 +33,7 @@ python server.py
 | `requirements-optional.txt` | 额外安装 curl_cffi，用于 Chrome TLS/HTTP2 指纹回放 |
 
 - `/video/…`、`/videos…` 转发至 `https://apiq.iwara.tv`，`/file/…` 转发至 `https://filesq.iwara.tv`，保留路径和查询参数。
-- `/view?url=…` 接受前端使用的双重 URL 编码，仅允许单层 `*.iwara.tv` 域名下、含查询参数的 `/view` 地址。与 Node 版一致，代理仅允许 GET 和 OPTIONS。
+- `/view?url=…` 兼容单重和双重 URL 编码，并保留签名内的转义，仅允许单层 `*.iwara.tv` 域名下、签名尚未过期的 `/view` 地址。与 Node 版一致，代理仅允许 GET 和 OPTIONS。
 - 视频按块转发，保留 Range、206、Content-Range 等语义；客户端断开时关闭上游流。压缩响应解压后清理失配的编码与长度头。
 - Basic Auth 保护 HTTP 与 WebSocket；站点认证不会传给 Iwara。上游 Token 顺序为：请求的 `CustomizedToken`、有效的手动 Token、自动登录 Token。后端收到 401 时可自动登录并重试一次，自定义 Token 不触发后端续期。
 - 自动登录合并并发请求，提前 60 秒更新即将过期的 JWT，失败后冷却 60 秒；账号密码、原始 Token 不出现在诊断响应中。
@@ -41,6 +41,12 @@ python server.py
 - `/online-count` 返回 `{"online":0}`；`/online-presence?sid=…` 提供 WebSocket。sid 为 12–120 位字母、数字、下划线或连字符，同 sid 替换旧连接（1000 / `session replaced`），人数变化广播 `site_online_count`，文本 `ping` 返回 JSON `pong`。
 - 首页注入 Token 状态、播放模式、通知；通知与播放模式使用进程内 TTL 缓存。通知接口 JSON 字段为 `hasNotice`、`title`、`content`、`showOnce`、`noticeId`。
 - 其他路径从本目录的 `public/` 提供静态文件，未命中返回 404；首页始终通过模板渲染。
+
+### 排查播放时的 403
+
+Iwara 返回 `CF-Mitigated: challenge` 时，代理保留上游 HTTP 状态并返回 `upstream_challenge`。`stage` 标记视频信息 `video_info`、播放地址 `video_sources` 或视频流 `video_stream`。终端日志会记录上游主机和 `CF-Ray`。
+
+视频流先使用签名链接。当可信的 HTTPS 视频源普通鉴权失败时，服务端可用已配置的账号 Token 重试一次。直接调用 `/view` 的客户端也可提供 `CustomizedToken`。播放页填写的 Token 会随视频信息和播放地址请求发送。
 
 ## 配置与 Node 版的对应关系
 

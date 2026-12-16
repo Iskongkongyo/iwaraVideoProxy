@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 
-from aiohttp import WSMsgType, web
+from aiohttp import ClientError, WSMsgType, web
 from multidict import CIMultiDict
 from yarl import URL
 
@@ -30,6 +30,7 @@ ANALYTICS_URL = "https://api.cloudflare.com/client/v4/graphql"
 log = logging.getLogger("iwara-python")
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
                "te", "trailer", "transfer-encoding", "upgrade"}
+VIDEO_REQUEST_HEADERS = ("Range", "If-Range", "Accept", "Accept-Encoding", "User-Agent")
 
 
 def now_iso():
@@ -263,7 +264,7 @@ class IwaraWorker:
                 return await self.login()
             except RuntimeError:
                 pass
-        return token
+        return token if fresh(token, 0) else ""
 
     async def token_status(self):
         token = bearer(self.config("IWARA_AUTHORIZATION"))
@@ -445,7 +446,7 @@ class IwaraWorker:
                     await self.broadcast()
         return ws
 
-    async def proxy(self, target, request):
+    async def proxy(self, target, request, stage):
         connection_tokens = {v.strip().lower() for v in request.headers.get("Connection", "").split(",")}
         excluded = HOP_HEADERS | connection_tokens | {"host", "authorization", "customizedtoken", "content-length"}
         headers = CIMultiDict((k, v) for k, v in request.headers.items() if k.lower() not in excluded)
@@ -453,15 +454,81 @@ class IwaraWorker:
         authorization = bearer(custom) if custom else await self.backend_authorization()
         if authorization:
             headers["Authorization"] = authorization
-        upstream = await self.upstream.fetch(target, headers=headers)
+        upstream = await self.fetch_playback(target, stage, headers)
+        if isinstance(upstream, web.Response):
+            return upstream
         if upstream.status == 401 and not custom and self.has_credentials():
             try:
                 headers["Authorization"] = await self.login(force=True)
-                retry = await self.upstream.fetch(target, headers=headers)
+                retry = await self.fetch_playback(target, stage, headers)
                 upstream.close()
+                if isinstance(retry, web.Response):
+                    return retry
                 upstream = retry
             except Exception:
                 pass
+        return await self.stream_response(upstream, request)
+
+    async def fetch_playback(self, target, stage, headers, authenticated_media=False):
+        host = URL(target, encoded=True).host
+        try:
+            send = self.upstream.native if authenticated_media else self.upstream.fetch
+            upstream = await send(target, headers=headers)
+        except (ClientError, TimeoutError, OSError) as error:
+            log.warning("回源连接失败 %s %s %s", stage, host, type(error).__name__)
+            return json_response({"code": "upstream_unreachable", "stage": stage, "error": "无法连接 Iwara 上游。"},
+                                 502, {"Cache-Control": "no-store"})
+        if upstream.headers.get("cf-mitigated", "").strip().lower() != "challenge":
+            return upstream
+        ray_id = upstream.headers.get("cf-ray")
+        log.warning("上游 Cloudflare 人机验证 %s %s %s %s", stage, host, upstream.status, ray_id or "")
+        upstream.close()
+        response_headers = {"Cache-Control": "no-store", "CF-Mitigated": "challenge"}
+        if ray_id:
+            response_headers["CF-Ray"] = ray_id
+        return json_response({"code": "upstream_challenge", "stage": stage, "upstreamStatus": upstream.status,
+                              "error": "Iwara 上游要求 Cloudflare 人机验证。"},
+                             upstream.status if upstream.status >= 400 else 503, response_headers)
+
+    async def signed_video(self, request):
+        values = request.query.getall("url", [])
+        if len(values) != 1 or not values[0] or len(request.query) != 1:
+            return json_response({"error": "请通过 url 参数传入完整的播放链接。"}, 400)
+        try:
+            raw = values[0]
+            if re.match(r"^https?%3a%2f%2f", raw, re.I):
+                raw = unquote(raw, errors="strict")
+            target = URL(raw, encoded=True)
+            if not target.is_absolute() or not target.host:
+                raise ValueError("absolute URL required")
+            _ = target.port
+        except (ValueError, UnicodeError):
+            return json_response({"error": "播放链接格式错误。"}, 400)
+        if (target.scheme not in {"http", "https"} or not re.fullmatch(r"[a-z0-9-]+\.iwara\.tv", target.host, re.I)
+                or target.raw_path != "/view" or target.user is not None or target.password is not None
+                or target.port != (443 if target.scheme == "https" else 80) or target.fragment):
+            return json_response({"error": "播放链接不符合代理规则。"}, 403)
+        expires = target.query.getall("expires", [])
+        if len(expires) != 1 or not re.fullmatch(r"[0-9]{1,16}", expires[0]) or not (
+                int(time.time()) < int(expires[0]) <= 2**53 - 1):
+            return json_response({"code": "video_link_expired", "error": "播放链接已过期或缺少有效期，请重新获取。"}, 410)
+        headers = CIMultiDict((name, request.headers[name]) for name in VIDEO_REQUEST_HEADERS if name in request.headers)
+        upstream = await self.fetch_playback(str(target), "video_stream", headers)
+        if isinstance(upstream, web.Response):
+            return upstream
+        if (target.scheme == "https" and upstream.status in {401, 403}
+                and "text/html" not in upstream.headers.get("Content-Type", "").lower()):
+            authorization = bearer(request.headers.get("CustomizedToken")) or await self.backend_authorization()
+            if fresh(authorization, 0):
+                upstream.close()
+                authenticated = CIMultiDict(headers)
+                authenticated["Authorization"] = authorization
+                upstream = await self.fetch_playback(str(target), "video_stream", authenticated, authenticated_media=True)
+                if isinstance(upstream, web.Response):
+                    return upstream
+        return await self.stream_response(upstream, request)
+
+    async def stream_response(self, upstream, request):
         connection_tokens = {v.strip().lower() for v in upstream.headers.get("Connection", "").split(",")}
         excluded = HOP_HEADERS | connection_tokens
         if upstream.headers.get("Content-Encoding", "").lower() in {"gzip", "deflate", "br"}:
@@ -504,7 +571,7 @@ class IwaraWorker:
             return web.Response(text="Authentication required", status=401,
                 headers={"WWW-Authenticate": 'Basic realm="IwaraProxy", charset="UTF-8"'})
         path = request.path
-        is_proxy = path.startswith(("/video/", "/videos", "/file/", "/view"))
+        is_proxy = path.startswith(("/video/", "/videos", "/file/")) or path == "/view"
         if is_proxy:
             if request.method not in {"GET", "OPTIONS"}:
                 return json_response({"error": "仅允许代理GET和OPTIONS请求！"}, 403, {"Allow": "GET, OPTIONS"})
@@ -538,26 +605,11 @@ class IwaraWorker:
                 error=state.get("error", ""), config=self.playback_config(), utcDayRange=utc_range()))
         if path.startswith(("/video/", "/videos", "/file/")):
             # 固定 HTTPS 源，避免把本地监听协议/端口错误地带到上游。
-            origin = FILE_ORIGIN if path.startswith("/file/") else API_ORIGIN
-            return await self.proxy(origin + request.raw_path, request)
-        if path.startswith("/view"):
-            value = request.query.get("url")
-            if not value:
-                return json_response({"error": "缺少url参数值！"}, 400)
-            try:
-                if re.search(r"%(?![0-9a-fA-F]{2})", value):
-                    raise ValueError("bad escape")
-                decoded = unquote(value, errors="strict")
-                url = URL(decoded)
-                if not url.is_absolute() or not url.host:
-                    raise ValueError("absolute URL required")
-                _ = url.port
-            except (ValueError, UnicodeError):
-                return json_response({"error": "url参数格式错误！"}, 400)
-            if not (url.scheme in {"http", "https"} and re.fullmatch(r"[a-z0-9-]+\.iwara\.tv", url.host, re.I)
-                    and url.path == "/view" and url.query_string):
-                return json_response({"error": "请勿滥用接口！"}, 403)
-            return await self.proxy(decoded, request)
+            files = path.startswith("/file/")
+            origin = FILE_ORIGIN if files else API_ORIGIN
+            return await self.proxy(origin + request.raw_path, request, "video_sources" if files else "video_info")
+        if path == "/view":
+            return await self.signed_video(request)
         return await self.static(request)
 
     async def close(self):

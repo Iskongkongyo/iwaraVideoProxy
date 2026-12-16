@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
 
 import aiohttp
@@ -18,7 +18,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from yarl import URL
 
 import worker
-from flaresolverr import UpstreamClient
+from flaresolverr import UpstreamClient, UpstreamResponse
+from multidict import CIMultiDict
 from server import WORKER_KEY, create_app, load_env
 
 
@@ -125,22 +126,97 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         for value, status in (("%ZZ", 400), ("not a url", 400),
                               ("https://evil.example/view?x=1", 403),
                               ("https://a.b.iwara.tv/view?x=1", 403),
-                              ("https://a.iwara.tv/view", 403),
+                              ("https://a.iwara.tv/view", 410),
                               ("https://a.iwara.tv/other?x=1", 403)):
             self.assertEqual((await client.get("/view", params={"url": value})).status, status)
-        # 只替换发送函数，验证双重解码后实际交给代理的 URL；不连接公网。
-        target = "https://a.iwara.tv/view?expires=123&hash=ab%2Fcd"
-        called = []
-
-        async def proxy(url, request):
-            called.append(url)
-            return web.Response(text="ok")
-
-        with patch.object(client.app[WORKER_KEY], "proxy", proxy):
-            response = await client.get("/view", params={"url": quote(target, safe="")})
-        self.assertEqual(response.status, 200)
-        self.assertEqual(called, [target])
+        self.assertEqual((await client.get("/viewanything")).status, 404)
+        self.assertEqual((await client.get("/view", params={"url": "https://a.iwara.tv/view", "hash": "x"})).status, 400)
+        self.assertEqual((await client.get("/view", params={"url": "https://a.iwara.tv/view?expires=123"})).status, 410)
         self.assertEqual(self.hits, [])
+
+    async def test_signed_video_preserves_encoding_and_streams_without_site_credentials(self):
+        client = await self.client({"IWARA_USERNAME": "mail@example.com", "IWARA_PASSWORD": "password"})
+        target = f"https://a.iwara.tv/view?expires={int(time.time()) + 3600}&hash=ab%2Fcd%2B"
+        reply = UpstreamResponse(206, CIMultiDict({"Content-Range": "bytes 0-7/100"}), body=b"01234567")
+        upstream = AsyncMock(return_value=reply)
+        with patch.object(client.app[WORKER_KEY].upstream, "fetch", upstream):
+            for value in (target, quote(target, safe="")):
+                response = await client.get("/view", params={"url": value}, headers={
+                    "Range": "bytes=0-7", "If-Range": '"etag"', "CustomizedToken": "fixture",
+                    "Authorization": "Bearer fixture", "Cookie": "session=fixture", "Origin": "https://local.example",
+                })
+                self.assertEqual(response.status, 206)
+                self.assertEqual(response.headers["Content-Range"], "bytes 0-7/100")
+                self.assertEqual(await response.read(), b"01234567")
+                self.assertEqual(upstream.call_args.args, (target,))
+                headers = upstream.call_args.kwargs["headers"]
+                self.assertEqual(headers["Range"], "bytes=0-7")
+                self.assertEqual(headers["If-Range"], '"etag"')
+                for header in ("Authorization", "CustomizedToken", "Cookie", "Origin"):
+                    self.assertNotIn(header, headers)
+        self.assertEqual(self.login_count, 0)
+
+    async def test_signed_video_retries_with_token_only_for_an_https_authorization_failure(self):
+        backend_token = token(int(time.time()) + 3600)
+        client = await self.client({"IWARA_AUTHORIZATION": backend_token})
+        target = f"https://a.iwara.tv/view?expires={int(time.time()) + 3600}"
+        service = client.app[WORKER_KEY].upstream
+        for status, extra, retried in [
+            (401, {}, True), (403, {"CustomizedToken": "fixture"}, True),
+            (403, {"CustomizedToken": token(1)}, False), (403, {"html": True}, False),
+            (403, {"challenge": True}, False), (403, {"insecure": True}, False),
+        ]:
+            with self.subTest(status=status, context=extra):
+                headers = CIMultiDict()
+                if extra.get("html"):
+                    headers["Content-Type"] = "text/html"
+                if extra.get("challenge"):
+                    headers["CF-Mitigated"] = "challenge"
+                first = AsyncMock(return_value=UpstreamResponse(status, headers, body=b"denied"))
+                second = AsyncMock(return_value=UpstreamResponse(206, CIMultiDict({
+                    "Content-Range": "bytes 0-7/100",
+                }), body=b"01234567"))
+                url = target.replace("https:", "http:") if extra.get("insecure") else target
+                incoming = {"Range": "bytes=0-7", "Cookie": "session=fixture", "Authorization": "Basic fixture"}
+                if "CustomizedToken" in extra:
+                    incoming["CustomizedToken"] = extra["CustomizedToken"]
+                with patch.object(service, "fetch", first), patch.object(service, "native", second):
+                    response = await client.get("/view", params={"url": url}, headers=incoming)
+                    self.assertEqual(response.status, 206 if retried else status)
+                    if extra.get("challenge"):
+                        self.assertEqual((await response.json())["code"], "upstream_challenge")
+                    else:
+                        self.assertEqual(await response.read(), b"01234567" if retried else b"denied")
+                first.assert_awaited_once()
+                self.assertNotIn("Authorization", first.call_args.kwargs["headers"])
+                if retried:
+                    second.assert_awaited_once()
+                    retry_headers = second.call_args.kwargs["headers"]
+                    self.assertEqual(retry_headers["Authorization"], "Bearer " + extra.get("CustomizedToken", backend_token))
+                    self.assertEqual(retry_headers["Range"], "bytes=0-7")
+                    self.assertNotIn("Cookie", retry_headers)
+                else:
+                    second.assert_not_awaited()
+
+    async def test_cloudflare_challenge_retains_status_and_playback_stage(self):
+        client = await self.client()
+        target = f"https://a.iwara.tv/view?expires={int(time.time()) + 3600}"
+        reply = UpstreamResponse(403, CIMultiDict({
+            "CF-Mitigated": "challenge", "CF-Ray": "fixture-ray", "Content-Type": "text/html",
+        }), body=b"<html>challenge</html>")
+        with patch.object(client.app[WORKER_KEY].upstream, "fetch", AsyncMock(return_value=reply)):
+            for path, stage in (("/video/id", "video_info"), ("/file/id", "video_sources"), ("/view", "video_stream")):
+                response = await client.get(path, params={"url": target} if path == "/view" else None)
+                self.assertEqual(response.status, 403)
+                self.assertEqual(response.headers["CF-Ray"], "fixture-ray")
+                data = await response.json()
+                self.assertEqual(data["code"], "upstream_challenge")
+                self.assertEqual(data["stage"], stage)
+                self.assertEqual(data["upstreamStatus"], 403)
+            reply.headers.pop("CF-Mitigated")
+            response = await client.get("/video/id")
+            self.assertEqual(response.status, 403)
+            self.assertEqual(await response.text(), "<html>challenge</html>")
 
     async def test_proxy_range_headers_query_and_compression(self):
         seen = []
@@ -382,6 +458,20 @@ class FlareSolverrTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await response.json(), {"url": "https://example/?x=1&y=2", "name": "猫"})
         self.assertEqual(len(self.hits), 1)
         self.assertEqual(self.solves, 2)
+
+    async def test_browser_fallback_ignores_remembered_origin_for_bearer_and_media(self):
+        self.mode = "browser"
+        client = self.client()
+        first = await client.fetch(str(self.target.make_url("/data")))
+        self.assertEqual(first.headers["X-FlareSolverr"], "browser-fetch")
+        first.close()
+        for path, headers in [("/data", {"authorization": "Bearer fixture"}), ("/view", {})]:
+            response = await client.fetch(str(self.target.make_url(path)), headers=headers)
+            self.assertEqual(response.status, 403)
+            self.assertNotIn("X-FlareSolverr", response.headers)
+            self.assertIn(b"Just a moment", await response.read())
+            response.close()
+        self.assertEqual(len(self.hits), 3)
 
     async def test_solver_failure_preserves_readable_body(self):
         self.mode = "failure"

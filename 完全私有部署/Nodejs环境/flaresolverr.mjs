@@ -223,7 +223,9 @@ export function createFlareSolverrFetch(baseFetch, options = {}) {
   }
 
   function isPlainGet(parts) {
-    return parts.method === 'GET' && parts.body === undefined && !parts.headers.has('range');
+    // 浏览器正文兜底既不能保留账号头，也不能返回 /view 的二进制流。
+    return parts.method === 'GET' && parts.body === undefined &&
+      !parts.headers.has('range') && !parts.headers.has('authorization') && new URL(parts.url).pathname !== '/view';
   }
 
   // Chrome 将 text/plain 页面渲染成 DOM 时，通常会把原文放进 <pre>，

@@ -147,6 +147,9 @@ const assetsBinding = {
   },
 };
 
+// 带账号凭据的视频请求使用原生 fetch 的跨源重定向规则。
+const nativeFetch = globalThis.fetch.bind(globalThis);
+
 /* ---------------- 5) 可选：FlareSolverr 过盾（包裹全局 fetch） ----------------
    仅在配置了 FLARESOLVERR_URL 时安装；worker.mjs 的全部上游请求都走全局
    fetch，因此在这里换掉 fetch 即可让业务代码无感获得过盾能力：
@@ -172,6 +175,7 @@ function buildEnv() {
     ...process.env,
     ASSETS: assetsBinding,
     ONLINE_COUNTER: onlineCounterBinding,
+    fetchAuthenticatedVideo: nativeFetch,
   };
 }
 

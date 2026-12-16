@@ -219,8 +219,12 @@ class UpstreamClient:
         url = str(url)
         if not self.applicable(url):
             return await self.native(url, method, headers, body)
-        origin = str(URL(url).origin())
-        plain_get = method == "GET" and body is None and "Range" not in CIMultiDict(headers or {})
+        target = URL(url)
+        origin = str(target.origin())
+        request_headers = CIMultiDict(headers or {})
+        # 浏览器正文兜底既不能保留账号头，也不能返回 /view 的二进制流。
+        plain_get = (method == "GET" and body is None and target.path != "/view"
+                     and "Range" not in request_headers and "Authorization" not in request_headers)
         if self.browser_fetch and plain_get and origin in self.browser_origins:
             try:
                 result = self.synthesize(await self.call_solver(url))

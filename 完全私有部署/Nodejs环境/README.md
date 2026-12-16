@@ -106,7 +106,7 @@ Node 直连上游时，指纹和机房 IP 容易被 Cloudflare 弹人机挑战
 `FLARESOLVERR_SESSION` 复用 FlareSolverr 浏览器会话；
 `FLARESOLVERR_MAX_TIMEOUT` 调解盾超时（默认 60000 毫秒）。
 
-## 与 CF 版的行为差异（已知，仅两点）
+## 与 CF 版的部署差异
 
 1. **Node 服务自身不受 Workers 免费请求额度限制**：未配置 Cloudflare Analytics
    时，`playback-mode-debug` 会显示 `analytics_not_configured`，默认使用 `proxy`。
@@ -118,10 +118,16 @@ Node 直连上游时，指纹和机房 IP 容易被 Cloudflare 弹人机挑战
    Node 版是单进程内存，重启即清零。播放模式决策和通知接口默认各缓存 300 秒。
    自动登录 Token、FlareSolverr 状态与在线人数也保存在当前进程中，部署时运行单进程。
 
-其余行为与 CF 版一致：Basic Auth、Iwara Token/自动登录续期、
+Node.js 版提供 Basic Auth、Iwara Token 与自动登录续期、
 `/view`、`/video`、`/file` 代理（含 Range 透传）、`/token-status`、
 `/playback-mode-debug`、`/online-count`、`/online-presence`、
-静态页与全部前端逻辑都原样保留。
+静态资源与播放页面。视频流使用签名链接，保留 Range，并在回源前拒绝过期链接。
+
+### 排查播放时的 403
+
+Iwara 返回 `CF-Mitigated: challenge` 时，代理保留上游 HTTP 状态并返回 `upstream_challenge`。`stage` 标记视频信息 `video_info`、播放地址 `video_sources` 或视频流 `video_stream`。终端日志会记录上游主机和 `CF-Ray`。
+
+视频流先使用签名链接。当可信的 HTTPS 视频源普通鉴权失败时，服务端可用已配置的账号 Token 重试一次。直接调用 `/view` 的客户端也可提供 `CustomizedToken`。播放页填写的 Token 会随视频信息和播放地址请求发送。
 
 ## 部署自检（对着运行中的服务跑）
 

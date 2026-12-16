@@ -318,6 +318,12 @@ Cloudflare 会从 `Worker部署` 子目录读取：
 
 默认配置**不会创建 Durable Object**。
 
+Worker 仍可用单个 `worker.js` 部署。首页通过一次 `GET /bootstrap` 异步读取已有的 Token 状态、公告和播放模式。首次需要账号的视频请求或显式访问 `/token-status` 时才会按需登录。
+
+首页和 `/bootstrap` 使用 `no-store`。Worker 按文件内容为播放器脚本、CSS、网站图标、SweetAlert 和 Anime4K 分别生成带哈希的地址，浏览器可缓存一年。部署新版后，普通刷新即可获取新的资源地址。只有播放视频且开启 4K 时才加载渲染模块。
+
+使用路径白名单的站点请允许访问 `/bootstrap` 和 `/assets/` 路径前缀。资源地址中的哈希会随内容自动变化。
+
 > [!TIP]
 > 一键部署完成后，可在 Cloudflare 控制台的 `设置 → 变量和机密` 中按需添加 `BASIC_AUTH_USER`、`BASIC_AUTH_PASS` 与 `IWARA_AUTHORIZATION`。自动登录使用的 `IWARA_USERNAME`、`IWARA_PASSWORD` 必须保存为**机密**。
 >

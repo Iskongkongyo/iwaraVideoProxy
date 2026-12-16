@@ -137,37 +137,17 @@ function normalizeIwaraAuthorization(value) {
 	return /^Bearer\s+/i.test(v) ? v : ('Bearer ' + v);
 }
 
-function resolveUpstreamAuthorization(request, env) {
-	const customizedToken = (request.headers.get('CustomizedToken') || '').trim();
-	if (customizedToken) return normalizeIwaraAuthorization(customizedToken);
-	const cfg = workerConfig(env);
-	return normalizeIwaraAuthorization(cfg.iwaraAuthorization || '');
-}
-
-function buildProxyRequest(targetUrl, request, env, authorizationOverride) {
-	const headers = new Headers(request.headers);
-	headers.delete('Host');
-
-	headers.delete('Authorization');
-	headers.delete('authorization');
-
-	const customizedToken = (headers.get('CustomizedToken') || headers.get('customizedtoken') || '').trim();
-	headers.delete('CustomizedToken');
-	headers.delete('customizedtoken');
-
-	const cfg = workerConfig(env);
-	const backendAuthorization = authorizationOverride === undefined ? cfg.iwaraAuthorization : authorizationOverride;
-	const upstreamAuthorization = normalizeIwaraAuthorization(customizedToken || backendAuthorization || '');
-	if (upstreamAuthorization) {
-		headers.set('Authorization', upstreamAuthorization);
+function buildProxyRequest(targetUrl, request, authorization) {
+	// 仅传递 API 需要的请求头，隔离本站 Cookie、Basic Auth 和反代转发信息。
+	const headers = new Headers();
+	const connection = (request.headers.get('Connection') || '').toLowerCase().split(',').map(item => item.trim());
+	for (const name of ['Accept', 'Accept-Language', 'User-Agent', 'X-Site', 'X-Version',
+		'Range', 'If-Range', 'If-None-Match', 'If-Modified-Since', 'Cache-Control']) {
+		const value = request.headers.get(name);
+		if (value !== null && !connection.includes(name.toLowerCase())) headers.set(name, value);
 	}
-
-	return new Request(targetUrl, {
-		method: request.method,
-		headers,
-		body: (request.method === 'GET' || request.method === 'HEAD') ? undefined : request.body,
-		redirect: 'follow'
-	});
+	if (authorization) headers.set('Authorization', authorization);
+	return new Request(targetUrl, { headers });
 }
 function decodeJwtPayload(token) {
 	try {
@@ -427,23 +407,25 @@ async function resolveBackendIwaraAuthorization(env) {
 }
 
 async function fetchIwaraProxy(targetUrl, request, env) {
-	const customizedToken = (request.headers.get('CustomizedToken') || '').trim();
-	if (customizedToken) {
-		return fetch(buildProxyRequest(targetUrl, request, env));
-	}
-
-	const authorization = await resolveBackendIwaraAuthorization(env);
-	const response = await fetch(buildProxyRequest(targetUrl, request, env, authorization));
-	if (response.status !== 401 || !hasIwaraLoginCredentials(workerConfig(env))) {
+	const custom = normalizeIwaraAuthorization(request.headers.get('CustomizedToken'));
+	const authorization = custom || await resolveBackendIwaraAuthorization(env);
+	const response = await fetch(buildProxyRequest(targetUrl, request, authorization));
+	if (custom || response.status !== 401 || isChallengeResponse(response) || !hasIwaraLoginCredentials(workerConfig(env))) {
 		return response;
 	}
 
 	try {
 		const refreshedAuthorization = await getAutoIwaraAuthorization(env, true);
-		return fetch(buildProxyRequest(targetUrl, request, env, refreshedAuthorization));
+		const retry = await fetch(buildProxyRequest(targetUrl, request, refreshedAuthorization));
+		response.body?.cancel().catch(() => {});
+		return retry;
 	} catch (_) {
 		return response;
 	}
+}
+
+function isChallengeResponse(response) {
+	return response.headers.get('cf-mitigated')?.trim().toLowerCase() === 'challenge';
 }
 
 async function playbackResponse(target, stage, send) {
@@ -454,13 +436,13 @@ async function playbackResponse(target, stage, send) {
 		console.warn('[iwara] 回源连接失败', stage, target.hostname, error?.name);
 		return jsonResponse({ code: 'upstream_unreachable', stage, error: '无法连接 Iwara 上游。' }, 502);
 	}
-	if (response.headers.get('cf-mitigated')?.trim().toLowerCase() !== 'challenge') return response;
+	if (!isChallengeResponse(response)) return response;
 
 	const rayId = response.headers.get('cf-ray');
 	console.warn('[iwara] 上游 Cloudflare 人机验证', stage, target.hostname, response.status, rayId || '');
 	response.body?.cancel().catch(() => {});
 	return jsonResponse({
-		code: 'upstream_challenge', stage, upstreamStatus: response.status,
+		code: 'upstream_challenge', stage, upstreamStatus: response.status, rayId,
 		error: 'Iwara 上游要求 Cloudflare 人机验证。',
 	}, response.status >= 400 ? response.status : 503, {
 		'cf-mitigated': 'challenge',
@@ -805,7 +787,7 @@ async function handleSignedVideo(url, request, env) {
 	return playbackResponse(target, 'video_stream', async () => {
 		const response = await fetch(target, { headers, redirect: 'follow' });
 		if (target.protocol !== 'https:' || ![401, 403].includes(response.status) ||
-			response.headers.get('cf-mitigated')?.trim().toLowerCase() === 'challenge' ||
+			isChallengeResponse(response) ||
 			response.headers.get('content-type')?.toLowerCase().includes('text/html')) return response;
 
 		const custom = normalizeIwaraAuthorization(request.headers.get('CustomizedToken'));
@@ -980,7 +962,7 @@ export default {
 					'allow': 'GET, OPTIONS',
 					'access-control-allow-methods': 'GET, OPTIONS',
 					'access-control-allow-origin': '*',
-					'access-control-allow-headers': 'Content-Type, CustomizedToken, X-Version, Range'
+					'access-control-allow-headers': 'Content-Type, CustomizedToken, X-Site, X-Version, Range'
 				}
 			});
 		}
@@ -1044,7 +1026,8 @@ export default {
 			});
 		} else if (url.pathname.startsWith('/video/') || url.pathname.startsWith('/videos')) {
 			const target = new URL('https://apiq.iwara.tv' + url.pathname + url.search);
-			return playbackResponse(target, 'video_info', () => fetchIwaraProxy(target, request, env));
+			const stage = url.pathname.startsWith('/videos') ? 'video_list' : 'video_info';
+			return playbackResponse(target, stage, () => fetchIwaraProxy(target, request, env));
 		} else if (url.pathname === '/view') {
 			return handleSignedVideo(url, request, env);
 		} else if (url.pathname.startsWith('/file/')) {
@@ -5319,14 +5302,33 @@ const html = `
 					return {};
 				}
 			}
-			const fetchJson = async (url, options = {}, phase = '获取视频信息') => {
-				const response = await fetch(url, options);
-				if (response.headers.get('cf-mitigated') === 'challenge') {
-					const error = new Error(phase + '时，Iwara 上游要求 Cloudflare 人机验证（HTTP ' + response.status + '）。');
+			function getAccountHeaders(siteHost) {
+				const headers = { 'X-Site': siteHost };
+				const token = (localStorage.getItem('token') || '').trim().replace(/^Bearer +/i, '');
+				if (token && isJwtValid(token)) headers.CustomizedToken = 'Bearer ' + token;
+				return headers;
+			}
+
+			function showRequestError(error) {
+				if (error?.challenge) {
+					void swal({ title: 'Cloudflare 人机验证', text: error.message, button: '关闭' });
+				} else {
+					void swalAlert(error?.message || String(error));
+				}
+			}
+
+			const fetchJson = async (url, headers, phase) => {
+				const response = await fetch(url, { headers, mode: 'same-origin' });
+				const data = await response.json().catch(() => null);
+				const upstreamChallenge = data?.code === 'upstream_challenge';
+				if (upstreamChallenge || response.headers.get('cf-mitigated')?.trim().toLowerCase() === 'challenge') {
+					const rayId = data?.rayId || response.headers.get('cf-ray');
+					const source = upstreamChallenge ? 'Iwara 上游' : '当前请求';
+					const error = new Error(phase + '时，' + source + '要求 Cloudflare 人机验证（HTTP ' +
+						(data?.upstreamStatus || response.status) + '）。' + (rayId ? ' Ray ID：' + rayId : ''));
 					error.challenge = true;
 					throw error;
 				}
-				const data = await response.json().catch(() => null);
 				if (!response.ok) {
 					const labels = {
 						"errors.notFound": '未找到该视频，或该视频需要登录。',
@@ -6098,14 +6100,8 @@ const html = `
 
 				// 获取视频信息
 				try {
-					const token = localStorage.getItem('token');
-					const accountHeaders = token ? { CustomizedToken: 'Bearer ' + token } : {};
-					const data = await fetchJson('/video/' + id, {
-						headers: {
-							...accountHeaders,
-							'X-Site': getCurrentSiteHost()
-						}
-					});
+					const accountHeaders = getAccountHeaders(getCurrentSiteHost());
+					const data = await fetchJson('/video/' + id, accountHeaders, '获取视频信息');
 
 					showLoading('正在解析视频信息...');
 
@@ -6277,7 +6273,7 @@ const html = `
 
 					const downloadName = 'Iwara - ' + data.title + ' [' + data.id + '].' + data.file.mime.replace('video/', '');
 					const resourcePath = fileUrl.pathname + fileUrl.search + '&download=' + encodeURIComponent(downloadName);
-					const data2 = await fetchJson(resourcePath, { headers: { ...accountHeaders, 'X-Version': hashHex } }, '获取播放地址');
+					const data2 = await fetchJson(resourcePath, { ...accountHeaders, 'X-Version': hashHex }, '获取播放地址');
 					const availableQualityValues = getAvailableQualityValues(data2);
 					let resolvedQuality = quality;
 					let resolvedVideoPath = getVideoUrlByQuality(data2, resolvedQuality);
@@ -6303,11 +6299,7 @@ const html = `
 					loadPlaybackVideo(finalUrl, getStartTimeForPlayback());
 
 				} catch (err) {
-					if (err?.challenge) {
-						void swal({ title: 'Iwara 上游人机验证', text: err.message });
-					} else {
-						swalAlert(err?.message || String(err));
-					}
+					showRequestError(err);
 				} finally {
 					hideLoading();
 				}
@@ -6445,9 +6437,9 @@ const html = `
 							const params = new URLSearchParams({ rating, sort: 'trending', limit: HOT_PAGE_SIZE, page });
 							let data;
 							try {
-								data = await fetchJson('/videos?' + params, { headers: { 'X-Site': siteHost } });
+								data = await fetchJson('/videos?' + params, getAccountHeaders(siteHost), '获取热门视频列表');
 							} catch (error) {
-								if (!list.size) throw error;
+								if (error?.challenge || !list.size) throw error;
 								cacheable = false;
 								break;
 							}
@@ -6471,7 +6463,7 @@ const html = `
 						void swalAlert('当前没有可播放的热门视频。', 'info');
 					}
 				} catch (error) {
-					void swalAlert('出现错误：' + error);
+					showRequestError(error);
 				} finally {
 					randomHotPending = false;
 					hideLoading();

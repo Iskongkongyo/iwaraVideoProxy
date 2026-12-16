@@ -123,11 +123,13 @@ Node.js 版提供 Basic Auth、Iwara Token 与自动登录续期、
 `/playback-mode-debug`、`/online-count`、`/online-presence`、
 静态资源与播放页面。视频流使用签名链接，保留 Range，并在回源前拒绝过期链接。
 
-### 排查播放时的 403
+### 排查随机热门与播放时的 403
 
-Iwara 返回 `CF-Mitigated: challenge` 时，代理保留上游 HTTP 状态并返回 `upstream_challenge`。`stage` 标记视频信息 `video_info`、播放地址 `video_sources` 或视频流 `video_stream`。终端日志会记录上游主机和 `CF-Ray`。
+Iwara 返回 `CF-Mitigated: challenge` 时，代理会返回 `upstream_challenge`，并在 `stage` 标明热门列表 `video_list`、视频信息 `video_info`、播放地址 `video_sources` 或视频流 `video_stream`。终端日志会记录上游主机和 `CF-Ray`。前两步都需要访问 Iwara 的 API，切换视频线路或直连模式只影响后续的视频流。
 
-视频流先使用签名链接。当可信的 HTTPS 视频源普通鉴权失败时，服务端可用已配置的账号 Token 重试一次。直接调用 `/view` 的客户端也可提供 `CustomizedToken`。播放页填写的 Token 会随视频信息和播放地址请求发送。
+若反复收到挑战，可将请求时间、上游主机和 Ray ID 提供给 Iwara 站点管理员排查。普通 403 则按接口返回的错误信息检查账号权限、视频可见性或链接有效期。
+
+视频流先使用签名链接。当可信的 HTTPS 视频源普通鉴权失败时，服务端可用已配置的账号 Token 重试一次。直接调用 `/view` 的客户端也可提供 `CustomizedToken`。播放页填写的有效 Token 会随热门列表、视频信息和播放地址请求发送。
 
 ## 部署自检（对着运行中的服务跑）
 

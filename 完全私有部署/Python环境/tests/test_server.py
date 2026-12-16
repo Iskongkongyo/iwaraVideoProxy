@@ -122,6 +122,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             response = await client.options(path)
             self.assertEqual(response.status, 204)
             self.assertEqual(response.headers["Access-Control-Allow-Origin"], "*")
+            self.assertIn("X-Site", response.headers["Access-Control-Allow-Headers"])
         self.assertEqual((await client.get("/view")).status, 400)
         for value, status in (("%ZZ", 400), ("not a url", 400),
                               ("https://evil.example/view?x=1", 403),
@@ -205,18 +206,36 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             "CF-Mitigated": "challenge", "CF-Ray": "fixture-ray", "Content-Type": "text/html",
         }), body=b"<html>challenge</html>")
         with patch.object(client.app[WORKER_KEY].upstream, "fetch", AsyncMock(return_value=reply)):
-            for path, stage in (("/video/id", "video_info"), ("/file/id", "video_sources"), ("/view", "video_stream")):
+            for path, stage in (("/videos?sort=trending", "video_list"), ("/video/id", "video_info"),
+                                ("/file/id", "video_sources"), ("/view", "video_stream")):
                 response = await client.get(path, params={"url": target} if path == "/view" else None)
                 self.assertEqual(response.status, 403)
                 self.assertEqual(response.headers["CF-Ray"], "fixture-ray")
                 data = await response.json()
                 self.assertEqual(data["code"], "upstream_challenge")
                 self.assertEqual(data["stage"], stage)
+                self.assertEqual(data["rayId"], "fixture-ray")
                 self.assertEqual(data["upstreamStatus"], 403)
             reply.headers.pop("CF-Mitigated")
             response = await client.get("/video/id")
             self.assertEqual(response.status, 403)
             self.assertEqual(await response.text(), "<html>challenge</html>")
+
+    async def test_list_and_playback_send_only_api_headers(self):
+        client = await self.client({"IWARA_AUTHORIZATION": "backend"})
+        for path in ("/videos?sort=trending", "/video/id", "/file/id"):
+            response = await client.get(path, headers={
+                "CustomizedToken": "Bearer custom", "X-Site": "www.iwara.ai", "X-Version": "version",
+                "Cookie": "local=private", "Referer": "http://localhost/", "X-Forwarded-For": "127.0.0.1",
+                "Authorization": "Basic local", "Connection": "If-None-Match", "If-None-Match": "local",
+            })
+            self.assertEqual(response.status, 200)
+            headers = self.hits[-1][1]
+            self.assertEqual(headers["Authorization"], "Bearer custom")
+            self.assertEqual(headers["X-Site"], "www.iwara.ai")
+            self.assertEqual(headers["X-Version"], "version")
+            for key in ("CustomizedToken", "Cookie", "Referer", "X-Forwarded-For", "If-None-Match"):
+                self.assertNotIn(key, headers)
 
     async def test_proxy_range_headers_query_and_compression(self):
         seen = []

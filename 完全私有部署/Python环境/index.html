@@ -4255,14 +4255,33 @@ void main() {
 					return {};
 				}
 			}
-			const fetchJson = async (url, options = {}, phase = '获取视频信息') => {
-				const response = await fetch(url, options);
-				if (response.headers.get('cf-mitigated') === 'challenge') {
-					const error = new Error(phase + '时，Iwara 上游要求 Cloudflare 人机验证（HTTP ' + response.status + '）。');
+			function getAccountHeaders(siteHost) {
+				const headers = { 'X-Site': siteHost };
+				const token = (localStorage.getItem('token') || '').trim().replace(/^Bearer +/i, '');
+				if (token && isJwtValid(token)) headers.CustomizedToken = 'Bearer ' + token;
+				return headers;
+			}
+
+			function showRequestError(error) {
+				if (error?.challenge) {
+					void swal({ title: 'Cloudflare 人机验证', text: error.message, button: '关闭' });
+				} else {
+					void swalAlert(error?.message || String(error));
+				}
+			}
+
+			const fetchJson = async (url, headers, phase) => {
+				const response = await fetch(url, { headers, mode: 'same-origin' });
+				const data = await response.json().catch(() => null);
+				const upstreamChallenge = data?.code === 'upstream_challenge';
+				if (upstreamChallenge || response.headers.get('cf-mitigated')?.trim().toLowerCase() === 'challenge') {
+					const rayId = data?.rayId || response.headers.get('cf-ray');
+					const source = upstreamChallenge ? 'Iwara 上游' : '当前请求';
+					const error = new Error(phase + '时，' + source + '要求 Cloudflare 人机验证（HTTP ' +
+						(data?.upstreamStatus || response.status) + '）。' + (rayId ? ' Ray ID：' + rayId : ''));
 					error.challenge = true;
 					throw error;
 				}
-				const data = await response.json().catch(() => null);
 				if (!response.ok) {
 					const labels = {
 						"errors.notFound": '未找到该视频，或该视频需要登录。',
@@ -5034,14 +5053,8 @@ void main() {
 
 				// 获取视频信息
 				try {
-					const token = localStorage.getItem('token');
-					const accountHeaders = token ? { CustomizedToken: 'Bearer ' + token } : {};
-					const data = await fetchJson('/video/' + id, {
-						headers: {
-							...accountHeaders,
-							'X-Site': getCurrentSiteHost()
-						}
-					});
+					const accountHeaders = getAccountHeaders(getCurrentSiteHost());
+					const data = await fetchJson('/video/' + id, accountHeaders, '获取视频信息');
 
 					showLoading('正在解析视频信息...');
 
@@ -5213,7 +5226,7 @@ void main() {
 
 					const downloadName = 'Iwara - ' + data.title + ' [' + data.id + '].' + data.file.mime.replace('video/', '');
 					const resourcePath = fileUrl.pathname + fileUrl.search + '&download=' + encodeURIComponent(downloadName);
-					const data2 = await fetchJson(resourcePath, { headers: { ...accountHeaders, 'X-Version': hashHex } }, '获取播放地址');
+					const data2 = await fetchJson(resourcePath, { ...accountHeaders, 'X-Version': hashHex }, '获取播放地址');
 					const availableQualityValues = getAvailableQualityValues(data2);
 					let resolvedQuality = quality;
 					let resolvedVideoPath = getVideoUrlByQuality(data2, resolvedQuality);
@@ -5239,11 +5252,7 @@ void main() {
 					loadPlaybackVideo(finalUrl, getStartTimeForPlayback());
 
 				} catch (err) {
-					if (err?.challenge) {
-						void swal({ title: 'Iwara 上游人机验证', text: err.message });
-					} else {
-						swalAlert(err?.message || String(err));
-					}
+					showRequestError(err);
 				} finally {
 					hideLoading();
 				}
@@ -5381,9 +5390,9 @@ void main() {
 							const params = new URLSearchParams({ rating, sort: 'trending', limit: HOT_PAGE_SIZE, page });
 							let data;
 							try {
-								data = await fetchJson('/videos?' + params, { headers: { 'X-Site': siteHost } });
+								data = await fetchJson('/videos?' + params, getAccountHeaders(siteHost), '获取热门视频列表');
 							} catch (error) {
-								if (!list.size) throw error;
+								if (error?.challenge || !list.size) throw error;
 								cacheable = false;
 								break;
 							}
@@ -5407,7 +5416,7 @@ void main() {
 						void swalAlert('当前没有可播放的热门视频。', 'info');
 					}
 				} catch (error) {
-					void swalAlert('出现错误：' + error);
+					showRequestError(error);
 				} finally {
 					randomHotPending = false;
 					hideLoading();

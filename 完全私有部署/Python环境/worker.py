@@ -31,6 +31,8 @@ log = logging.getLogger("iwara-python")
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
                "te", "trailer", "transfer-encoding", "upgrade"}
 VIDEO_REQUEST_HEADERS = ("Range", "If-Range", "Accept", "Accept-Encoding", "User-Agent")
+API_REQUEST_HEADERS = ("Accept", "Accept-Language", "User-Agent", "X-Site", "X-Version",
+                       "Range", "If-Range", "If-None-Match", "If-Modified-Since", "Cache-Control")
 
 
 def now_iso():
@@ -447,9 +449,10 @@ class IwaraWorker:
         return ws
 
     async def proxy(self, target, request, stage):
+        # 仅传递 API 需要的请求头，隔离本站 Cookie、Basic Auth 和反代转发信息。
         connection_tokens = {v.strip().lower() for v in request.headers.get("Connection", "").split(",")}
-        excluded = HOP_HEADERS | connection_tokens | {"host", "authorization", "customizedtoken", "content-length"}
-        headers = CIMultiDict((k, v) for k, v in request.headers.items() if k.lower() not in excluded)
+        headers = CIMultiDict((name, request.headers[name]) for name in API_REQUEST_HEADERS
+                              if name in request.headers and name.lower() not in connection_tokens)
         custom = request.headers.get("CustomizedToken", "").strip()
         authorization = bearer(custom) if custom else await self.backend_authorization()
         if authorization:
@@ -486,7 +489,7 @@ class IwaraWorker:
         response_headers = {"Cache-Control": "no-store", "CF-Mitigated": "challenge"}
         if ray_id:
             response_headers["CF-Ray"] = ray_id
-        return json_response({"code": "upstream_challenge", "stage": stage, "upstreamStatus": upstream.status,
+        return json_response({"code": "upstream_challenge", "stage": stage, "upstreamStatus": upstream.status, "rayId": ray_id,
                               "error": "Iwara 上游要求 Cloudflare 人机验证。"},
                              upstream.status if upstream.status >= 400 else 503, response_headers)
 
@@ -577,7 +580,7 @@ class IwaraWorker:
                 return json_response({"error": "仅允许代理GET和OPTIONS请求！"}, 403, {"Allow": "GET, OPTIONS"})
             if request.method == "OPTIONS":
                 return web.Response(status=204, headers={"Allow": "GET, OPTIONS", "Access-Control-Allow-Methods": "GET, OPTIONS",
-                    "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type, CustomizedToken, X-Version, Range"})
+                    "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type, CustomizedToken, X-Site, X-Version, Range"})
         if path == "/":
             return web.Response(text=await self.render_html(), content_type="text/html", charset="UTF-8", headers={"Cache-Control": "no-store"})
         if path == "/token-status":
@@ -605,9 +608,10 @@ class IwaraWorker:
                 error=state.get("error", ""), config=self.playback_config(), utcDayRange=utc_range()))
         if path.startswith(("/video/", "/videos", "/file/")):
             # 固定 HTTPS 源，避免把本地监听协议/端口错误地带到上游。
-            files = path.startswith("/file/")
-            origin = FILE_ORIGIN if files else API_ORIGIN
-            return await self.proxy(origin + request.raw_path, request, "video_sources" if files else "video_info")
+            if path.startswith("/file/"):
+                return await self.proxy(FILE_ORIGIN + request.raw_path, request, "video_sources")
+            stage = "video_list" if path.startswith("/videos") else "video_info"
+            return await self.proxy(API_ORIGIN + request.raw_path, request, stage)
         if path == "/view":
             return await self.signed_video(request)
         return await self.static(request)

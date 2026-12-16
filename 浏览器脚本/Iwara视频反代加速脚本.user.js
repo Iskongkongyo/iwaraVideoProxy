@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Iwara 视频反代加速播放
 // @namespace    https://github.com/Iskongkongyo/iwaraVideoProxy
-// @version      1.3.7
+// @version      1.3.9
 // @description  在 Iwara 原生播放器中切换官方/反代线路，支持 MSE、Range 和 Seek，并可用 4K 按钮开启 Anime4K 实时渲染。
 // @author       流萤可爱捏
 // @match        https://www.iwara.tv/*
@@ -12,10 +12,10 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @connect      iwara.tv
 // @connect      ss.ixq.pp.ua
 // @connect      ss.iys.pp.ua
 // @connect      iww.de5.net
-// @connect      22335-agqydboltcngwl3mybgo4doycy.instabox.tech
 // @sandbox      raw
 // @run-at       document-idle
 // @icon      data:image/jpeg;base64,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
@@ -35,7 +35,6 @@
     { key: 'ss.ixq.pp.ua', host: 'ss.ixq.pp.ua', label: '线路① ixq',   buttonLabel: '源①' },
     { key: 'ss.iys.pp.ua', host: 'ss.iys.pp.ua', label: '线路② iys',   buttonLabel: '源②' },
     { key: 'iww.de5.net',  host: 'iww.de5.net',  label: '线路③ iww',   buttonLabel: '源③' },
-    { key: 'insrabox',  host: '22335-agqydboltcngwl3mybgo4doycy.instabox.tech',  label: '线路④ insrabox',   buttonLabel: '源④' },
   ];
 
   const STORE_KEY = 'iwaraSourceKey';
@@ -93,8 +92,12 @@
   function normalizeOfficial(raw) {
     if (typeof raw !== 'string' || !raw.trim()) return '';
     const value = raw.trim();
-    if (value.startsWith('//')) return 'https:' + value;
-    try { return new URL(value, location.href).href; }
+    try {
+      const url = new URL(value.startsWith('//') ? 'https:' + value : value, location.href);
+      // #t 等片段只对本地播放器有意义，反代的 /view 校验不接受片段。
+      url.hash = '';
+      return url.href;
+    }
     catch (_) { return ''; }
   }
 
@@ -102,13 +105,13 @@
     try {
       const url = new URL(value);
       return /^https?:$/.test(url.protocol) &&
+        !url.username && !url.password && !url.port &&
         /^[a-z0-9-]+\.iwara\.tv$/i.test(url.hostname) &&
         url.pathname === '/view' && !!url.search;
     } catch (_) { return false; }
   }
 
-  // worker.js 会先由 URLSearchParams 解码一次，再显式 decodeURIComponent 一次，因此这里双重编码，
-  // 避免官方 URL 自身含有 %2F、%3D 等转义参数时被 Worker 过度解码。
+  // 兼容仍会二次解码的旧版反代，保留签名中的 %2F、%3D 等转义。
   function buildProxyUrl(host, officialUrl) {
     return 'https://' + host + '/view?url=' + encodeURIComponent(encodeURIComponent(officialUrl));
   }
@@ -125,7 +128,7 @@
   }
 
   function parseContentRange(headers) {
-    const match = /content-range\s*:\s*bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec(headers || '');
+    const match = /^content-range\s*:\s*bytes\s+(\d+)-(\d+)\/(\d+|\*)[ \t]*$/im.exec(headers || '');
     if (!match) return null;
     return {
       start: Number(match[1]),
@@ -247,8 +250,18 @@
   function gmRange(url, start, end, timeoutMs = RANGE_TIMEOUT_MS) {
     const request = gmRequest({
       method: 'GET', url,
+      // 官方直连只使用播放器已有的签名地址，不附带账号 Cookie。
+      ...(isOfficialMediaUrl(url) ? { anonymous: true } : {}),
       headers: { Range: 'bytes=' + start + '-' + end },
       responseType: 'arraybuffer', timeout: timeoutMs,
+      onprogress(response) {
+        // 部分上游忽略 Range，尽早停止，避免把整个文件读入内存。
+        if (response.loaded > end - start + 1) {
+          const error = new Error('响应超过请求的 Range 大小');
+          error.rangeUnsupported = true;
+          throw error;
+        }
+      },
     });
     const promise = request.promise.then(response => {
       if (response.status !== 206) {
@@ -259,7 +272,6 @@
         error.responseHeaders = response.responseHeaders || '';
         throw error;
       }
-      const buf = nativeArrayBuffer(response.response);
       const range = parseContentRange(response.responseHeaders);
       if (!range) {
         throw new Error('Range 响应缺少 Content-Range');
@@ -275,9 +287,10 @@
         throw new Error('Range 响应区间不完整');
       }
       const expectedLength = range.end - range.start + 1;
-      if (buf.byteLength !== expectedLength) {
+      if (response.response?.byteLength !== expectedLength) {
         throw new Error('Range 响应长度与 Content-Range 不一致');
       }
+      const buf = nativeArrayBuffer(response.response);
       return { buf, total: range.total, start: range.start, end: range.end };
     });
     return { promise, abort: request.abort };
@@ -335,7 +348,7 @@
 
     destroy() {
       clearTimeout(this.hideTimer);
-      if (this.el && this.el.isConnected) this.el.remove();
+      this.el?.remove();
       this.el = null;
     },
   };
@@ -348,7 +361,7 @@
       this.v = player.el() && player.el().querySelector('video');
       this.proxyHost = proxyHost;
       this.officialUrl = officialUrl;
-      this.url = buildProxyUrl(proxyHost, officialUrl);
+      this.url = proxyHost ? buildProxyUrl(proxyHost, officialUrl) : officialUrl;
       this.onStatus = hooks.onStatus || (() => { });
       this.onFatal = hooks.onFatal || (() => { });
 
@@ -360,6 +373,7 @@
       this.blobUrl = null;
       this.sbMap = new Map();
       this.total = null;
+      this.fileHead = null;
       this.feedPos = 0;
       this.fetching = null;
       this.pumpGen = 0;
@@ -388,8 +402,19 @@
       const Source = mediaSourceConstructor();
       if (!Source) throw new Error('当前浏览器不支持 MSE/ManagedMediaSource');
 
+      // 官方原画可以继续播放，先确认支持分段读取，再替换播放器的 src。
+      let info;
+      if (!this.proxyHost) {
+        info = await this._loadMoov();
+        if (this.dead) return;
+        if (!this.v.isConnected || normalizeOfficial(this.v.currentSrc) !== this.officialUrl ||
+            normalizeOfficial(this.p.currentSrc()) !== this.officialUrl) {
+          throw abortError();
+        }
+        startTime = this.v.currentTime;
+      }
       this.startedAt = Math.max(0, Number(startTime) || 0);
-      this.autoPlay = !this.p.paused() || !!this.p.autoplay();
+      this.autoPlay = !this.p.paused() || (!!this.proxyHost && !!this.p.autoplay());
       this.v = prepareMediaElement(this.p);
 
       // iPhone 的 ManagedMediaSource 需要 AirPlay 备选地址或禁用远程播放。
@@ -404,7 +429,7 @@
         this.v.setAttribute('disableRemotePlayback', '');
       }
 
-      // 先建立 MSE，再解析 MP4 元数据；媒体数据只会在 mp4box.start() 后请求，避免首块样本被丢弃。
+      // 在 mp4box.start() 后才送入媒体样本，避免丢失首块数据。
       this.onStatus('初始化媒体引擎…', { sticky: true });
       const ms = this.ms = new Source();
       if (this.managed) this._watchManagedSource(ms);
@@ -443,8 +468,10 @@
       if (this.dead) throw new Error('aborted');
 
       // 只下载 ftyp/moov 等元数据盒，不把 moov 后面的 mdat 样本提前交给尚未 start 的 MP4Box。
-      this.onStatus('读取 MP4 元数据…', { sticky: true });
-      const info = await this._loadMoov();
+      if (!info) {
+        this.onStatus('读取 MP4 元数据…', { sticky: true });
+        info = await this._loadMoov();
+      }
       if (this.dead) throw new Error('aborted');
 
       const videoTrack = info.tracks.find(track => track.video);
@@ -537,15 +564,15 @@
       this._seekHandler = () => this._onSeeking();
       this.p.on('seeking', this._seekHandler);
 
-      this._pumpFrom(startOffset).catch(error => this._fatal(error));
+      this._pumpFrom(startOffset, this.startedAt).catch(error => this._fatal(error));
       this.onStatus('缓冲首个可播放分片…', { sticky: true });
-      await this._waitForFirstSegments(this.startedAt);
+      await this._waitForFirstSegments();
       if (this.dead) return;
 
       if (this.startedAt > 0.1) this.p.currentTime(this.startedAt);
       this.playbackReady = true;
       if (this.managed) this._scheduleManagedRecovery();
-      this.onStatus(this.p.paused() ? '已连接 · 请点播放器 ▶ 播放' : '边下边播 · ' + this.proxyHost);
+      this.onStatus(this.p.paused() ? '已连接 · 请点播放器 ▶ 播放' : '边下边播 · ' + (this.proxyHost || '官方线路'));
       if (this.autoPlay) tryPlay(this.p, () => {
         if (!this.dead) this.onStatus('已连接 · 请点播放器 ▶ 播放', { sticky: true });
       });
@@ -554,6 +581,7 @@
     stop() {
       if (this.dead) return;
       this.dead = true;
+      this.fileHead = null;
       this.pumpGen++;
       clearTimeout(this.seekDebounce);
       this.seekSequence++;
@@ -657,7 +685,7 @@
         // 从最早缺口重新顺序取流，也会补齐其后的缺口；后续新回收仍单独记录。
         this.managedEvicted.length = 0;
         this.onStatus('系统回收了缓存，正在补充…');
-        this._pumpFrom(offset).catch(error => this._fatal(error));
+        this._pumpFrom(offset, target).catch(error => this._fatal(error));
       } catch (error) {
         if (!this.dead && sequence === this.seekSequence && generation === this.pumpGen) {
           this._fatal(new Error('托管缓存恢复失败：' + (error.message || error)));
@@ -676,7 +704,10 @@
       this.fetching = request;
       try {
         const result = await request.promise;
-        if (result.total) this.total = result.total;
+        if (result.total) {
+          if (this.total && result.total !== this.total) throw new Error('拉流期间文件长度发生变化');
+          this.total = result.total;
+        }
         return result;
       } finally {
         if (this.fetching === request) this.fetching = null;
@@ -747,9 +778,11 @@
           if (offset + boxSize <= buf.byteLength) {
             moovBuf = buf.slice(offset, offset + boxSize);
           } else {
-            const tail = await this._readRange(offset, offset + boxSize - 1, METADATA_TIMEOUT_MS);
-            if (tail.buf.byteLength !== boxSize) throw new Error('MP4 元数据盒下载不完整：moov');
-            moovBuf = tail.buf;
+            const tail = await this._readRange(buf.byteLength, offset + boxSize - 1, METADATA_TIMEOUT_MS);
+            const combined = new Uint8Array(boxSize);
+            combined.set(bytes.subarray(offset));
+            combined.set(new Uint8Array(tail.buf), buf.byteLength - offset);
+            moovBuf = combined.buffer;
           }
           // 先喂 moov 之前的盒（通常只有 ftyp），再喂 moov 本身，保证 fileStart 对齐。
           if (offset > 0) {
@@ -771,6 +804,8 @@
             throw error;
           }
           this.feedPos = offset + boxSize;
+          // 等分片回调注册后再交给 MP4Box，首个媒体块可以复用已取回的字节。
+          if (this.feedPos < buf.byteLength) this.fileHead = buf;
           return parsedInfo;
         }
 
@@ -961,11 +996,12 @@
       } catch (_) { }
     }
 
-    async _waitForFirstSegments(targetTime) {
+    async _waitForFirstSegments() {
       const start = Date.now();
       while (!this.dead && Date.now() - start < FIRST_SEGMENT_TIMEOUT_MS) {
         const videoCell = this.trackInfo && this.sbMap.get(this.trackInfo.video.id);
         if (videoCell && videoCell.count > 0) {
+          const targetTime = this.startedAt;
           const buffered = this.v.buffered;
           for (let i = 0; i < buffered.length; i++) {
             const from = buffered.start(i);
@@ -1018,8 +1054,9 @@
 
     /* ---------- Range 顺序拉流 ---------- */
 
-    async _pumpFrom(startPosition) {
+    async _pumpFrom(startPosition, targetTime) {
       const generation = ++this.pumpGen;
+      this.pumpTarget = targetTime;
       let position = Math.max(0, Math.floor(startPosition));
       let first = true;
       let retries = 0;
@@ -1036,16 +1073,21 @@
         const wanted = first ? SEEK_CHUNK_BYTES : CHUNK_BYTES;
         first = false;
         const end = this.total ? Math.min(position + wanted - 1, this.total - 1) : position + wanted - 1;
-        const wantedBytes = end - position + 1;
-        const request = gmRange(this.url, position, end);
-        this.fetching = request;
-
-        let result;
+        let buffer;
         try {
-          result = await request.promise;
+          const head = this.fileHead;
+          this.fileHead = null;
+          if (head && position < head.byteLength) {
+            buffer = head.slice(position);
+          } else {
+            buffer = (await this._readRange(position, end)).buf;
+          }
         } catch (error) {
-          if (this.fetching === request) this.fetching = null;
-          if (this.dead || generation !== this.pumpGen || error.aborted || error.message === 'aborted') return;
+          if (this.dead || generation !== this.pumpGen) return;
+          if (error.aborted || error.message === 'aborted') {
+            this._fatal(error);
+            return;
+          }
           if (error.status === 416) {
             const match = /content-range\s*:\s*bytes\s+\*\/(\d+)/i.exec(error.responseHeaders || '');
             if (match) this.total = Number(match[1]);
@@ -1054,6 +1096,11 @@
             } else {
               this._fatal(new Error('上游拒绝当前 Range 请求（416），但请求位置尚未到达文件末尾'));
             }
+            return;
+          }
+          if (error.rangeUnsupported || error.status === 200 ||
+              (!this.proxyHost && error.status >= 400 && error.status < 500)) {
+            this._fatal(error);
             return;
           }
           retries++;
@@ -1065,17 +1112,9 @@
           await delay(700 * retries);
           continue;
         }
-        if (this.fetching === request) this.fetching = null;
         if (this.dead || generation !== this.pumpGen) return;
         retries = 0;
 
-        if (result.total) this.total = result.total;
-        if (!result.buf.byteLength) {
-          this._fatal(new Error('Range 返回空数据'));
-          return;
-        }
-
-        const buffer = result.buf;
         buffer.fileStart = position;
         position += buffer.byteLength;
         this.feedPos = position;
@@ -1087,8 +1126,7 @@
           return;
         }
 
-        const reachedEnd = (this.total && position >= this.total) || buffer.byteLength < wantedBytes;
-        if (reachedEnd) {
+        if (this.total && position >= this.total) {
           await this._finishStream(generation);
           return;
         }
@@ -1111,7 +1149,6 @@
         if (this.ms && this.ms.readyState === 'open') this.ms.endOfStream();
       } catch (_) { }
       this.onStatus('缓冲完成');
-      layer.show('◈ 缓冲完成');
     }
 
     async _waitBackpressure(generation) {
@@ -1144,14 +1181,21 @@
 
     _onSeeking() {
       clearTimeout(this.seekDebounce);
+      if (!this.playbackReady) this.startedAt = this.v.currentTime;
       const sequence = ++this.seekSequence;
       this.seekDebounce = setTimeout(() => {
         if (this.dead || sequence !== this.seekSequence) return;
         const target = this.v.currentTime;
         const buffered = this.v.buffered;
         for (let i = 0; i < buffered.length; i++) {
-          if (target >= buffered.start(i) + 0.3 && target <= buffered.end(i) - 0.3) {
-            // 用户跳到了已有缓冲区，清除上一次可能遗留的“跳转中”提示。
+          const end = buffered.end(i);
+          if (target >= buffered.start(i) && target < end) {
+            // 回到较早的缓存段时，后一次跳转的拉流起点可能在该段之后。
+            // 从缺口前的关键帧续传，否则播到段尾后将一直等待。
+            if (end < this.pumpTarget) {
+              this._seekTo(target, sequence, Math.max(target, end - 0.1));
+              return;
+            }
             this.onStatus('', { hide: true });
             return;
           }
@@ -1181,7 +1225,7 @@
       throw new Error('等待目标位置的媒体分片超时');
     }
 
-    async _seekTo(target, sequence) {
+    async _seekTo(target, sequence, fetchFrom = target) {
       try {
         if (!this.mp4box || typeof this.mp4box.seek !== 'function') {
           throw new Error('MP4Box 不支持时间定位');
@@ -1189,7 +1233,7 @@
         if (this.dead || sequence !== this.seekSequence) return;
 
         // 先计算偏移；若计算失败，不要提前中断当前正常拉流。
-        const offset = mp4boxSeekOffset(this.mp4box, target);
+        const offset = mp4boxSeekOffset(this.mp4box, fetchFrom);
         if (this.total && offset >= this.total) throw new Error('目标位置超出媒体文件范围');
         if (this.dead || sequence !== this.seekSequence) return;
 
@@ -1201,7 +1245,7 @@
         }
 
         // _pumpFrom 会同步递增 pumpGen；捕获该代号用于判断是否被后续 Seek/换源取消。
-        this._pumpFrom(offset).catch(error => this._fatal(error));
+        this._pumpFrom(offset, fetchFrom).catch(error => this._fatal(error));
         const generation = this.pumpGen;
         const ready = await this._waitForSeekBuffer(target, generation, sequence);
         if (!ready || this.dead || sequence !== this.seekSequence) return;
@@ -1223,15 +1267,28 @@
 
   /* ============================== 整段下载回退 ============================== */
 
-  function fullDownloadAndPlay(player, proxyHost, officialUrl, startTime, autoPlay, isCurrent, onProgress) {
+  function confirmLargeDownload(bytes) {
+    return window.confirm(
+      '当前视频约 ' + (bytes / 1024 / 1024).toFixed(0) + ' MB，完整下载会占用较多内存，是否仍要继续？'
+    );
+  }
+
+  function fullDownloadAndPlay(player, proxyHost, officialUrl, startTime, autoPlay, isCurrent, onProgress, sizeApproved) {
+    const checkSize = bytes => {
+      if (sizeApproved || bytes <= MAX_FALLBACK_BYTES) return;
+      if (!confirmLargeDownload(bytes)) throw new Error('已取消完整下载');
+      sizeApproved = true;
+    };
     const request = gmRequest({
       method: 'GET',
       url: buildProxyUrl(proxyHost, officialUrl),
       responseType: 'arraybuffer',
       timeout: 15 * 60 * 1000,
       onprogress(response) {
-        if (!isCurrent()) return;
+        if (!isCurrent()) throw abortError();
         const total = response.total || 0;
+        // MSE 初始化失败时可能还不知道文件大小，收到下载进度后补做检查。
+        checkSize(Math.max(total, response.loaded || 0));
         onProgress(total
           ? '⇩ 整段下载 ' + Math.floor(response.loaded / total * 100) + '%'
           : '⇩ 已下载 ' + (response.loaded / 1024 / 1024).toFixed(0) + ' MB');
@@ -1240,11 +1297,15 @@
     const promise = request.promise.then(response => {
       if (!isCurrent()) throw abortError();
       if (response.status !== 200) throw new Error('HTTP ' + response.status + '（整段下载预期 HTTP 200）');
+      if (/^content-type:\s*(?:text\/|application\/(?:json|[^;\s]+\+json))/im.test(response.responseHeaders || '')) {
+        throw new Error('反代返回了文本或错误页，无法作为视频播放');
+      }
       // 整段文件无需交给 MP4Box，直接构造 Blob，避免额外复制大文件占用手机内存。
       const buf = response.response;
       if ((!ArrayBuffer.isView(buf) && Object.prototype.toString.call(buf) !== '[object ArrayBuffer]') || !buf.byteLength) {
         throw new Error('下载响应为空或不是二进制数据');
       }
+      checkSize(buf.byteLength);
       let objectUrl = '';
       try {
         objectUrl = URL.createObjectURL(new Blob([buf], { type: 'video/mp4' }));
@@ -1438,7 +1499,8 @@
     lastRoute: location.pathname,
     lastKnownTime: 0,
     lastHandledOfficialUrl: '',
-    watchTimer: null,
+    removePlayerListeners: null,
+    suspended: new WeakMap(),
     pendingUrl: '',
     pendingSince: 0,
     sourceWatchGraceUntil: 0,
@@ -1462,16 +1524,16 @@
       // sourceset 事件，仅靠 sourceset 监听会漏掉切源：旧代理会继续向已被
       // 移除的 SourceBuffer 追加并误报流式失败、回退整段下载。因此增加
       // currentSrc 轮询监视作为主感知通道（sourceset 保留作兼容）。
-      if (this.watchTimer) clearInterval(this.watchTimer);
-      this.watchTimer = setInterval(() => {
+      const watchTimer = setInterval(() => {
         try { this._watchExternalSource(); }
         catch (error) { log('源监视失败', error); }
       }, 700);
 
-      player.on('sourceset', event => {
+      const onSource = event => {
         if (this.player !== player) return;
         this._onSourceset(event);
-      });
+      };
+      player.on('sourceset', onSource);
       const rememberTime = () => {
         if (this.player !== player) return;
         // currentSrc 已变、轮询尚未接管的短暂窗口内，也不要把旧进度覆盖成 0。
@@ -1489,12 +1551,27 @@
       player.on('timeupdate', rememberTime);
       player.on('seeking', rememberTime);
 
-      // 脚本晚于播放器初始化时，接管已经存在的官方源。
-      setTimeout(() => {
-        if (this.player !== player) return;
+      // SPA 可能移走后重新挂载同一个播放器，此时原来的 MSE 流已经停止。
+      const suspended = this.suspended.get(player);
+      this.suspended.delete(player);
+      const initialCheck = setTimeout(() => {
+        if (this.player !== player || this.active || this.fallbackRequest) return;
         const current = normalizeOfficial(player.currentSrc());
         if (isOfficialMediaUrl(current)) this._onSourceset({ src: current });
+        else if (suspended && suspended.route === location.pathname && suspended.src === current) {
+          this.lastOfficialUrl = suspended.officialUrl;
+          this.lastKnownTime = suspended.time;
+          this.switchSource(this.mode);
+        }
       }, 800);
+      this.removePlayerListeners = () => {
+        clearInterval(watchTimer);
+        clearTimeout(initialCheck);
+        if (player.isDisposed?.()) return;
+        player.off('sourceset', onSource);
+        player.off('timeupdate', rememberTime);
+        player.off('seeking', rememberTime);
+      };
     },
 
     beginOperation() {
@@ -1512,9 +1589,15 @@
     },
 
     detachPlayer() {
-      if (this.watchTimer) {
-        clearInterval(this.watchTimer);
-        this.watchTimer = null;
+      this.removePlayerListeners?.();
+      this.removePlayerListeners = null;
+      if (this.player && !this.player.isDisposed?.() && this.lastOfficialUrl) {
+        const src = normalizeOfficial(this.player.currentSrc());
+        if (src && (src === this.active?.blobUrl || src === this.active?.url || src === this.fallbackBlobUrl)) {
+          this.suspended.set(this.player, {
+            src, route: this.lastRoute, officialUrl: this.lastOfficialUrl, time: this.lastKnownTime,
+          });
+        }
       }
       this.beginOperation();
       quality4k.destroy();
@@ -1537,10 +1620,7 @@
       const sourceUrl = normalizeOfficial(raw || this.player.currentSrc());
       if (!sourceUrl || sourceUrl.startsWith('blob:')) return;
 
-      if (!isOfficialMediaUrl(sourceUrl)) {
-        if (!this.lastOfficialUrl) this.lastOfficialUrl = sourceUrl;
-        return;
-      }
+      if (!isOfficialMediaUrl(sourceUrl)) return;
 
       const previousHandledUrl = this.lastHandledOfficialUrl;
       const routeChanged = location.pathname !== this.lastRoute;
@@ -1556,7 +1636,10 @@
       } else if (previousHandledUrl && previousHandledUrl !== sourceUrl && this.mode !== 'official') {
         this.preserveLastKnownTime = true;
       }
-      if (this.mode === 'official') return;
+      if (this.mode === 'official') {
+        if (this.active && this.active.officialUrl !== sourceUrl) this.stopProxy();
+        return;
+      }
       if (this.active && !this.active.dead && this.active.officialUrl === sourceUrl) return;
 
       const liveTime = Number(this.player.currentTime()) || 0;
@@ -1591,16 +1674,64 @@
       }
       if (Date.now() - this.pendingSince < 600) return;
       this.pendingUrl = '';
-      log('监视到外部源变化，重新接管', current);
+      log('监视到外部源变化，重新接管');
       this._onSourceset({ src: current });
+    },
+
+    // 仅在官方视频可播放但 WebGL 无法读取时复用 MSE，失败就保留或恢复官方原画。
+    startOfficial4k(failure) {
+      const { video, src } = failure;
+      const url = normalizeOfficial(src);
+      if (this.mode !== 'official' || !isOfficialMediaUrl(url) || !url.startsWith('https:') ||
+          normalizeOfficial(this.player.currentSrc()) !== url ||
+          !mediaSourceConstructor() || !getMP4BoxLibrary() || typeof GM_xmlhttpRequest !== 'function') return false;
+
+      const operation = this.beginOperation();
+      const route = this.lastRoute = location.pathname;
+      this.lastOfficialUrl = url;
+      const fallback = error => {
+        if (this.active !== stream || operation !== this.operationId) return;
+        const restore = stream.blobUrl && stream._isCurrentBlob();
+        const time = stream.playbackReady ? video.currentTime : stream.startedAt;
+        const play = stream.playbackReady ? !video.paused : stream.autoPlay;
+        this.stopProxy();
+        if (route !== location.pathname || !video.isConnected) return;
+        if (!restore && normalizeOfficial(video.currentSrc) !== url) return;
+        if (quality4k.enabled) {
+          quality4k.stop('unavailable');
+          quality4k.corsFailure = failure;
+        }
+        if (restore) this.loadOfficial(url, time, play);
+        const reason = error.status ? '（HTTP ' + error.status + '）' : '';
+        layer.show('官方分段读取失败' + reason + '，继续播放原画，可切换反代线路', false, 5000);
+      };
+      const stream = new MseProxy(this.player, null, url, { onFatal: fallback });
+      this.active = stream;
+      quality4k.waitForFrame();
+      layer.show('◈ 4K 正在尝试官方直连…', true);
+      stream.start().catch(fallback);
+      return true;
+    },
+
+    loadOfficial(url, time, play) {
+      const player = this.player;
+      const operation = this.operationId;
+      player.one('loadedmetadata', () => {
+        if (operation !== this.operationId || this.player !== player ||
+            normalizeOfficial(player.currentSrc()) !== url) return;
+        try { player.currentTime(time); } catch (_) { }
+        if (play) tryPlay(player, () => layer.show('◈ 请点播放器 ▶ 播放'));
+      });
+      player.src({ src: url, type: 'video/mp4' });
     },
 
     _startProxy(officialUrl, startTime, operation) {
       const source = getSourceByKey(this.mode);
       if (!source.host || operation !== this.operationId) return;
       const player = this.player;
+      const route = location.pathname;
       const autoPlay = !player.paused() || !!player.autoplay();
-      const isCurrent = () => operation === this.operationId && this.player === player;
+      const isCurrent = () => operation === this.operationId && this.player === player && location.pathname === route;
       this.lastHandledOfficialUrl = officialUrl;
 
       const showStatus = (message, options = {}) => {
@@ -1646,38 +1777,31 @@
         if (externalOfficial()) return;
         log('原生反代失败，准备完整下载：', error && error.message || error);
 
-        if (proxy.total && proxy.total > MAX_FALLBACK_BYTES) {
-          const allow = window.confirm(
-            '当前视频约 ' + (proxy.total / 1024 / 1024).toFixed(0) + ' MB，流式播放失败。\n' +
-            '完整下载会占用较多内存，是否仍要继续？'
-          );
-          if (!allow || !isCurrent()) {
-            if (isCurrent()) {
-              this.switchSource('official');
-              layer.show('⚠ 已取消完整下载，已恢复官方线路');
-            }
-            return;
-          }
+        const largeFile = proxy.total > MAX_FALLBACK_BYTES;
+        if (largeFile && !confirmLargeDownload(proxy.total)) {
+          this.switchSource('official');
+          layer.show('⚠ 已取消完整下载，已恢复官方线路');
+          return;
         }
 
         showStatus('兼容播放失败，回退完整下载…', { sticky: true });
         const task = fullDownloadAndPlay(
-          player, source.host, officialUrl, position, autoPlay, isCurrent,
-          message => { if (isCurrent()) layer.show(message, true); }
+          player, source.host, officialUrl, position, autoPlay, () => isCurrent() && !externalOfficial(),
+          message => layer.show(message, true), largeFile
         );
         this.fallbackRequest = task;
         task.promise.then(objectUrl => {
           if (isCurrent()) {
             this.fallbackBlobUrl = objectUrl;
-            this.fallbackRequest = null;
             layer.show('✓ 完整下载完成 · 请点 ▶ 播放');
           } else { revokeLater(objectUrl); }
         }).catch(fallbackError => {
-          if (!isCurrent() || fallbackError.aborted || fallbackError.message === 'aborted') return;
-          this.fallbackRequest = null;
+          if (!isCurrent() || externalOfficial() || fallbackError.aborted || fallbackError.message === 'aborted') return;
           this.switchSource('official');
           layer.show('✕ 反代失败，已恢复官方线路：' + (fallbackError.message || fallbackError), false, 6000);
           log('完整下载回退失败', fallbackError);
+        }).finally(() => {
+          if (this.fallbackRequest === task) this.fallbackRequest = null;
         });
       };
 
@@ -1711,42 +1835,36 @@
     switchSource(key) {
       if (!this.player) return;
       const selected = getSourceByKey(key);
+      const current = normalizeOfficial(this.player.currentSrc());
+      const onOfficial = isOfficialMediaUrl(current);
+      if (selected.key === this.mode && !this.player.error?.()) {
+        if (!selected.host && (onOfficial || (this.active && !this.active.dead))) return;
+        if (selected.host && !onOfficial && (this.fallbackRequest ||
+            (this.active && !this.active.dead) || (current && current === this.fallbackBlobUrl))) return;
+      }
+      const sameVideo = this.lastRoute === location.pathname;
+      const officialUrl = onOfficial ? current : (sameVideo ? this.lastOfficialUrl : '');
+      if (!isOfficialMediaUrl(officialUrl)) {
+        layer.show('✕ 当前页面没有可用的官方视频源');
+        return;
+      }
+      const liveTime = Number(this.player.currentTime()) || 0;
+      const currentTime = liveTime > 0.5 || !sameVideo ? liveTime : this.lastKnownTime;
       const operation = this.beginOperation();
+      this.lastRoute = location.pathname;
+      this.lastOfficialUrl = officialUrl;
+      this.lastKnownTime = currentTime;
       this.mode = selected.key;
       saveKey(selected.key);
       ui.refresh();
 
       if (!selected.host) {
         layer.show('◈ 已切换：官方线路');
-        const officialUrl = this.lastOfficialUrl;
-        if (officialUrl && isOfficialMediaUrl(officialUrl)) {
-          const player = this.player;
-          const liveTime = Number(player.currentTime()) || 0;
-          const currentTime = liveTime > 0.5 ? liveTime : this.lastKnownTime;
-          this.lastKnownTime = currentTime;
-          const wasPlaying = !player.paused();
-          player.one('loadedmetadata', () => {
-            if (operation !== this.operationId || this.player !== player) return;
-            try { player.currentTime(currentTime); } catch (_) { }
-            if (wasPlaying) tryPlay(player, () => layer.show('◈ 请点播放器 ▶ 播放'));
-          });
-          player.src({ src: officialUrl, type: 'video/mp4' });
-        }
+        if (onOfficial && !this.player.error?.()) return;
+        this.loadOfficial(officialUrl, currentTime, !this.player.paused());
         return;
       }
 
-      let officialUrl = this.lastOfficialUrl;
-      const current = normalizeOfficial(this.player.currentSrc());
-      if (isOfficialMediaUrl(current)) officialUrl = current;
-      if (!officialUrl || !isOfficialMediaUrl(officialUrl)) {
-        layer.show('✕ 当前页面没有可代理的官方视频源');
-        return;
-      }
-
-      const liveTime = Number(this.player.currentTime()) || 0;
-      const currentTime = liveTime > 0.5 ? liveTime : this.lastKnownTime;
-      this.lastKnownTime = currentTime;
-      this.lastOfficialUrl = officialUrl;
       this._startProxy(officialUrl, currentTime, operation);
     },
   };
@@ -3159,7 +3277,10 @@ void main() {
         log('4K 偏好写入失败', error);
       }
       if (this.enabled) this.start();
-      else this.stop();
+      else {
+        if (ctrl.mode === 'official' && ctrl.active && !ctrl.active.blobUrl) ctrl.stopProxy();
+        this.stop();
+      }
       if (!stored) layer.show('⚠ 4K 设置保存失败，本页设置已更新', false, 5000);
       else if (!this.enabled) layer.show('◈ 4K 已关闭');
     },
@@ -3234,6 +3355,9 @@ void main() {
     syncRenderer() {
       if (this.state === 'off' || this.startFrame !== null) return;
       const video = this.root?.querySelector('video') || null;
+      // 等待官方分段流接管时，避免再把同一张受限画面送入 WebGL。
+      if (this.state === 'pending' && video && this.corsFailure?.video === video &&
+          this.corsFailure.src === video.currentSrc) return;
       if (this.state === 'unavailable') {
         const failure = this.corsFailure;
         if (failure && video && video.readyState >= 2 && this.canRender(video) &&
@@ -3243,7 +3367,10 @@ void main() {
         }
         return;
       }
-      if ((this.renderer?.video || null) === video) return;
+      if ((this.renderer?.video || null) === video) {
+        if (video && this.renderer.canvas.parentNode !== video.parentNode) video.after(this.renderer.canvas);
+        return;
+      }
       this.renderer?.stop();
       this.renderer = null;
       this.waitForFrame();
@@ -3252,6 +3379,7 @@ void main() {
         canRender: () => this.canRender(video),
         onWaiting: () => this.waitForFrame(),
         onFrame: (inputWidth, inputHeight, outputWidth, outputHeight, enhanced) => {
+          this.corsFailure = null;
           this.state = 'active';
           const input = inputWidth + '×' + inputHeight;
           const output = outputWidth + '×' + outputHeight;
@@ -3266,8 +3394,9 @@ void main() {
           let message = error.message;
           if (error.name === 'SecurityError') {
             this.corsFailure = { video, src: video.currentSrc, crossOrigin: video.crossOrigin, srcObject: video.srcObject };
+            if (ctrl.startOfficial4k(this.corsFailure)) return;
             message = ctrl.mode === 'official'
-              ? '官方视频不允许跨域读取，换线路后会自动重试'
+              ? '此设备无法直接读取官方画面，切换反代线路后会重试'
               : '当前反代视频未允许跨域读取，继续播放原画';
           }
           layer.show('⚠ 4K 渲染失败：' + message, false, 6000);
@@ -3302,7 +3431,8 @@ void main() {
   function findPlayer() {
     for (const element of document.querySelectorAll('.video-js')) {
       const player = element.player;
-      if (player && typeof player.el === 'function' && typeof player.src === 'function') return player;
+      if (player && !player.isDisposed?.() && typeof player.el === 'function' &&
+          typeof player.src === 'function' && player.el()?.isConnected) return player;
     }
     return null;
   }
@@ -3319,7 +3449,7 @@ void main() {
       ctrl.boot(player);
       quality4k.attach(ctrl.playerEl);
       ui.inject();
-      log('播放器已接管', player.currentSrc && player.currentSrc());
+      log('播放器已接管');
       return true;
     }
     quality4k.syncRoute();

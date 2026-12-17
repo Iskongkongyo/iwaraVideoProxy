@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as workerModule from './worker.js';
 import {
@@ -16,6 +17,7 @@ import {
 } from './worker.js';
 
 const { version: packageVersion } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+globalThis.crypto ??= webcrypto;
 let passed = 0;
 function test(name, fn) {
   fn();
@@ -79,6 +81,10 @@ test('AI site config and routing', () => {
 });
 
 test('AI and shared backend URL rewriting', () => {
+  assert.equal(rewriteText('https://www.iwara.ai//static.example/a', null, ai), '/p/www.iwara.ai//static.example/a');
+  assert.equal(rewriteText('//www.iwara.ai/p/topic', null, ai), '/p/www.iwara.ai/p/topic');
+  assert.equal(rewriteText('https://iwara.ai?q=search', null, ai), '/?q=search');
+  assert.equal(rewriteText('https://iwara.ai/_iwara-proxy/login', null, ai), '/p/www.iwara.ai/_iwara-proxy/login');
   assert.equal(rewriteText('https://www.iwara.ai/video/x', null, ai), '/video/x');
   assert.equal(rewriteText('https://iwara.ai/forum', null, ai), '/forum');
   assert.equal(rewriteText('https://api.iwara.tv/videos', null, ai), '/p/api.iwara.tv/videos');
@@ -495,15 +501,17 @@ await testAsync('API challenge becomes JSON, page challenge stays HTML', async (
   });
   globalThis.fetch = async () => challenge();
   try {
-    const api = await handleRequest(
-      new Request('https://tv-proxy.example.com/p/api.iwara.tv/videos'),
-      {},
-    );
-    assert.equal(api.status, 503);
-    assert.match(api.headers.get('content-type'), /application\/json/);
-    const data = JSON.parse(await api.text());
-    assert.equal(data.message, 'errors.serverError');
-    assert.equal(data.code, 'upstream_blocked');
+    for (const path of ['api.iwara.tv/videos', 'apiq.iwara.tv/videos', 'filesq.iwara.tv/file/id']) {
+      const api = await handleRequest(new Request('https://tv-proxy.example.com/p/' + path));
+      assert.equal(api.status, 503);
+      assert.match(api.headers.get('content-type'), /application\/json/);
+      const data = await api.json();
+      assert.equal(data.message, 'errors.serverError');
+      assert.equal(data.code, 'upstream_blocked');
+    }
+    const stream = await handleRequest(new Request('https://tv-proxy.example.com/p/filesq.iwara.tv/view'));
+    assert.equal(stream.status, 403);
+    assert.match(stream.headers.get('content-type'), /text\/html/);
 
     const page = await handleRequest(new Request('https://tv-proxy.example.com/video/abc'), {});
     assert.equal(page.status, 403);
@@ -561,6 +569,7 @@ await testAsync('version endpoint reports deployed config without hitting upstre
     assert.match(res.headers.get('content-type'), /application\/json/);
     const data = JSON.parse(await res.text());
     assert.equal(data.version, packageVersion);
+    assert.equal(data.anime4k, true);
     assert.equal(data.siteHost, 'www.iwara.tv');
     assert.deepEqual(data.loginSpoofHeaders, []);
     assert.deepEqual(data.loginStripHeaders, ['origin', 'referer']);
@@ -572,6 +581,34 @@ await testAsync('version endpoint reports deployed config without hitting upstre
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+await testAsync('Anime4K defaults on, loads a local hashed module and respects the deployment switch', async () => {
+  const site = 'https://ai-proxy.example.com';
+  const page = () => new Request(site + '/video/demo');
+  const disabled = { ...dualEnv, ANIME4K: '0' };
+  await withUpstream(async url => {
+    assert.equal(url, 'https://www.iwara.ai/video/demo');
+    return new Response('<html><head></head></html>', { headers: { 'content-type': 'text/html' } });
+  }, async () => {
+    const html = await (await handleRequest(page(), dualEnv)).text();
+    assert.match(html, /data-iwara-anime4k/);
+    assert.doesNotMatch(html, /ANIME4K_DENOISE_M/);
+    const modulePath = html.match(/const moduleUrl = '([^']+)'/)[1];
+    const asset = (method = 'GET') => new Request(site + modulePath, { method });
+    const response = await handleRequest(asset(), dualEnv);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /javascript/);
+    assert.match(response.headers.get('cache-control'), /immutable/);
+    const source = await response.text();
+    const hash = createHash('sha256').update(source).digest('hex').slice(0, 16);
+    assert.equal(modulePath, '/_iwara-proxy/anime4k.js?v=' + hash);
+    assert.match(source, /export class Anime4KRenderer/);
+    assert.equal((await handleRequest(asset('HEAD'), dualEnv)).body, null);
+    assert.equal((await handleRequest(asset('POST'), dualEnv)).status, 405);
+    assert.equal((await handleRequest(asset(), disabled)).status, 404);
+    assert.doesNotMatch(await (await handleRequest(page(), disabled)).text(), /data-iwara-anime4k/);
+  });
 });
 
 // 上游前端把空 id 传给 react-intl 时会抛断言并整页 Crash，代理层只兜住这一条。
@@ -745,6 +782,29 @@ await testAsync('text ranges and stale validators retry once, while video ranges
     assert.equal(video.headers.get('etag'), '"video"');
     assert.deepEqual(new Uint8Array(await video.arrayBuffer()), bytes);
   });
+});
+
+await testAsync('client patch resolves API base paths and forwards Request bodies and ranges', async () => {
+  const vm = await import('node:vm');
+  const location = new URL('https://proxy.example/video/id');
+  const ctx = vm.createContext({
+    location, URL, Request, Response, Headers, addEventListener() {},
+    fetch: async (input, init) => new Response(await new Request(input, init).text(), {
+      headers: { 'x-url': input.url || input, 'x-range': input.headers?.get('range') || '' },
+    }),
+  });
+  ctx.window = ctx;
+  vm.runInContext(buildClientPatch(ai), ctx);
+  const base = new ctx.URL('/p/apiq.iwara.tv/v1/list');
+  assert.equal(new ctx.URL('next', base).pathname, '/p/apiq.iwara.tv/v1/next');
+  assert.equal(new ctx.URL('/videos', '/p/apiq.iwara.tv').pathname, '/p/apiq.iwara.tv/videos');
+  assert.equal(new ctx.URL('//i.iwara.tv/test', base).pathname, '/p/i.iwara.tv/test');
+  const post = await ctx.fetch(new Request('https://apiq.iwara.tv/posts', { method: 'POST', body: 'hello' }));
+  assert.equal(post.headers.get('x-url'), location.origin + '/p/apiq.iwara.tv/posts');
+  assert.equal(await post.text(), 'hello');
+  const video = await ctx.fetch(new Request('https://files.iwara.tv/view?hash=a%2Fb', { headers: { range: 'bytes=4-8' } }));
+  assert.equal(video.headers.get('x-url'), location.origin + '/p/files.iwara.tv/view?hash=a%2Fb');
+  assert.equal(video.headers.get('x-range'), 'bytes=4-8');
 });
 
 // 客户端补丁实测：协议相对 URL //api.iwara.tv/user/login 的 429/503/502 弹窗 + 登录按钮右侧挂载 Token 按钮。

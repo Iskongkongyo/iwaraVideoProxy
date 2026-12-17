@@ -18,6 +18,12 @@ PORT=8889 SITE_DOMAIN=iwara.ai node proxy.js
 要求：Node.js ≥ 16，且本机能访问 iwara.tv / iwara.ai（或通过下述 `UPSTREAM_PROXY`）。
 系统需有 `curl` 命令（Windows 10+ 自带，Git Bash 也自带）——默认传输层用它模拟浏览器 TLS/HTTP2 指纹。
 
+## Anime4K 实时渲染
+
+主站和 AI 站的视频页默认开启 4K。点击播放器清晰度左侧的 **4K** 按钮可以切换，浏览器按站点保存选择。首帧渲染成功后会显示输入和输出分辨率。设备不支持 WebGL2 或无法读取画面时，播放器继续显示原画。
+
+渲染模块内嵌在 `proxy.js` 中，按需从 `/_iwara-proxy/anime4k.js` 加载。若需对整个站点关闭此功能，将环境变量 `ANIME4K` 设为 `0` 并重启服务。
+
 ## 工作原理
 
 ```
@@ -58,6 +64,7 @@ PORT=8889 SITE_DOMAIN=iwara.ai node proxy.js
 | `EXTRA_HOSTS` | 空 | 额外允许反代的域名（逗号分隔）。第三方域名只会收到公开请求头，HTML、JS、CSS 等类型以附件返回 |
 | `BLOCK_HOSTS` | 空 | 追加拦截的域名（逗号分隔） |
 | `NO_AD_BLOCK` | `0` | 设为 `1` 关闭广告拦截 |
+| `ANIME4K` | `1` | 设为 `0` 关闭 4K 功能并隐藏按钮 |
 | `ALLOW_ANY_HOST` | `0` | 设为 `1` 关闭白名单（会变成开放代理，不建议） |
 | `DEBUG` | `0` | 设为 `1` 输出调试日志 |
 

@@ -7,6 +7,12 @@
 
 主站与 AI 站共用的 `api.iwara.tv`、`i.iwara.tv`、视频文件域名等仍通过 `/p/<host>/...` 代理。
 
+## Anime4K 实时渲染
+
+主站和 AI 站的视频页默认开启 4K。点击播放器清晰度左侧的 **4K** 按钮可以切换，浏览器按站点保存选择。首帧渲染成功后会显示输入和输出分辨率。设备不支持 WebGL2 或无法读取画面时，播放器继续显示原画。
+
+渲染模块内嵌在 `worker.js` 中，按需从 `/_iwara-proxy/anime4k.js` 加载。使用路径白名单时请允许该路径。要关闭整个部署的 4K 功能，在控制台或 Wrangler 的 `[vars]` 中设置 `ANIME4K = "0"` 并重新部署。可在 `/_iwara-proxy/version` 查看 `anime4k` 的生效值。
+
 ## 方式 A：一个 Worker 同时反代两个站点（推荐）
 
 将两个代理域名/路由都指向同一个 Worker，例如：
@@ -157,6 +163,7 @@ npx wrangler deploy
 | `EXTRA_HOSTS` | 空 | 额外允许反代的主机，逗号分隔 |
 | `BLOCK_HOSTS` | 空 | 追加拦截的主机，逗号分隔 |
 | `NO_AD_BLOCK` | `0` | 设为 `1` 关闭广告域名拦截和广告容器隐藏 |
+| `ANIME4K` | `1` | 设为 `0` 关闭 4K 功能并隐藏按钮 |
 | `ALLOW_ANY_HOST` | `0` | 设为 `1` 允许任意目标主机；不建议开启，会变成开放代理 |
 | `LOGIN_COOLDOWN` | `30` | 登录被上游限流后的冷却秒数；`0` 关闭冷却 |
 | `LOGIN_SPOOF_SITE` | `www.iwara.ai`（仅在开启借道时） | 登录请求借用的站点身份；设为 `none` / `0` / `off` 关闭 |
